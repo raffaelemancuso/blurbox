@@ -110,6 +110,7 @@ SHORTCUTS = [
     ("Shift+click / Ctrl+click", "Add an area to the selection, or take it out"),
     ("Ctrl+Z", "Undo the last merge or deletion of areas"),
     ("N", "Numbers on/off: off shows only the areas covering this frame"),
+    ("L", "Outlines on/off: off shows the effect without the yellow outlines"),
     ("+ / -", "Zoom in / out (also the mouse wheel)"),
     ("0 / 1", "Fit the frame to the window / actual size"),
     ("Ctrl+O", "Open project"),
@@ -939,7 +940,7 @@ def ai_settings_path() -> Path:
     return config_dir() / "ai.json"
 
 
-SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "merge_same_time": True,
+SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "outlines": True, "merge_same_time": True,
                      "merge_limit": True}
 
 
@@ -1980,7 +1981,9 @@ class App:
         settings = load_settings()
         self.gpu = tk.BooleanVar(value=settings["gpu"])
         self.numbers = tk.BooleanVar(value=settings["numbers"])  # and the areas off now
-        for name, var in [("gpu", self.gpu), ("numbers", self.numbers)]:
+        self.outlines = tk.BooleanVar(value=settings["outlines"])
+        for name, var in [("gpu", self.gpu), ("numbers", self.numbers),
+                          ("outlines", self.outlines)]:
             var.trace_add("write", lambda *_, n=name, v=var: save_settings(
                 {**load_settings(), n: v.get()}))
         self.start_text = tk.StringVar()
@@ -1996,6 +1999,7 @@ class App:
             v.trace_add("write", lambda *_: self._area_edited())
         self.show_effect.trace_add("write", lambda *_: self.schedule_redraw())
         self.numbers.trace_add("write", lambda *_: self.draw_areas())
+        self.outlines.trace_add("write", lambda *_: self.draw_areas())
         self.pos.trace_add("write", lambda *_: self.timeline.draw_playhead())
         # While a range is edited, the timeline shows Start/End as they change
         for v in (self.start_text, self.end_text):
@@ -2049,6 +2053,12 @@ class App:
                               "not covering this frame. Off: only the areas covering this frame, "
                               "without numbers, to see more of the picture; the selected area "
                               "is always shown")
+        lines = tb.Checkbutton(top, text="Outlines (L)", variable=self.outlines,
+                               bootstyle="round-toggle")
+        lines.pack(side="left", padx=4)
+        tb.ToolTip(lines, text="On: a yellow outline around every area. Off: the effect "
+                               "alone, as the render will look; the selected area keeps "
+                               "its red outline, and a click on an area still selects it")
         tb.Separator(top, orient="vertical").pack(side="left", fill="y", padx=8, pady=4)
         for icon, command, tip in [
                 ("zoom-out", lambda: self.zoom_by(1 / ZOOM_STEP), "Zoom out (-, or the wheel)"),
@@ -2240,7 +2250,8 @@ class App:
         for key, action in [("i", lambda: self.mark(self.start_text)),
                             ("o", lambda: self.mark(self.end_text)),
                             ("e", lambda: self.show_effect.set(not self.show_effect.get())),
-                            ("n", lambda: self.numbers.set(not self.numbers.get()))]:
+                            ("n", lambda: self.numbers.set(not self.numbers.get())),
+                            ("l", lambda: self.outlines.set(not self.outlines.get()))]:
             r.bind(f"<Key-{key}>", lambda e, a=action: self._key(e, a))
             r.bind(f"<Key-{key.upper()}>", lambda e, a=action: self._key(e, a))
         for keys, action in [(("plus", "equal", "KP_Add"), lambda: self.zoom_by(ZOOM_STEP)),
@@ -2280,6 +2291,7 @@ class App:
         view = tb.Menu(menu, tearoff=False)
         view.add_checkbutton(label="Show effect", accelerator="E", variable=self.show_effect)
         view.add_checkbutton(label="Numbers", accelerator="N", variable=self.numbers)
+        view.add_checkbutton(label="Outlines", accelerator="L", variable=self.outlines)
         view.add_checkbutton(label="Dark theme", variable=self.dark)
         view.add_separator()
         view.add_command(label="Zoom in", accelerator="+", command=lambda: self.zoom_by(ZOOM_STEP))
@@ -2678,6 +2690,8 @@ class App:
             a = self.areas[i]
             if (not a.full and (a.w <= 0 or a.h <= 0)) or self._hidden(i):
                 continue
+            if not self.outlines.get() and i not in sel:
+                continue  # the effect alone; still there to click on
             x, y, w, h = (0, 0, self.info.width, self.info.height) if a.full else (a.x, a.y, a.w, a.h)
             c = [self.offx + x * self.scale, self.offy + y * self.scale,
                  self.offx + (x + w) * self.scale, self.offy + (y + h) * self.scale]

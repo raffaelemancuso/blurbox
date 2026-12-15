@@ -164,6 +164,10 @@ since a shortcut and the file type store absolute paths.
   areas not covering the frame shown. Off, the frame shows only the areas
   covering it, without numbers, and the selected one; a click where a
   hidden area lies is a click on the frame. The switch is remembered.
+- **Outlines** (L) draws a yellow outline around every area. Off, the frame
+  shows the effect alone, as the render will look; the selected area keeps
+  its red outline, and a click on an area still selects it. The switch is
+  remembered.
 - **Projects**: Ctrl+S saves the areas, quality and position in a
   `.blurbox` file, JSON inside (Ctrl+Shift+S under a new name), Ctrl+O opens
   a project; the `.json` projects of blurbox 0.4.1 and older open too. The

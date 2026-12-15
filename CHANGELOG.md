@@ -6,6 +6,7 @@ What changed in each version. On a release, the version's section becomes the no
 
 **New**
 - A button and the Home key go back to the start of the video
+- An Outlines switch (L), remembered: off, the frame shows the effect without the yellow outlines around the areas; the selected area keeps its red outline
 - While Find areas or a render runs, the status bar shows the share done and about how long is left
 - Shift+click or Ctrl+click on the frame adds an area to the selection, or takes it out; Delete deletes every selected area, and a Delete all button deletes them all after asking. Ctrl+Z undoes a deletion as it undoes a merge
 - AI → Settings lists the models the server offers, in the Model box: pick one, or type a name

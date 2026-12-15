@@ -562,6 +562,24 @@ def test_numbers_off_shows_only_the_areas_on_now_without_numbers(app):
     assert drawn(app) == (["1", "2 off", "3 off"], 2, 1)
     assert bb.load_settings()["numbers"] is True
 
+
+def test_outlines_off_leaves_only_the_effect_and_the_selected_area(app):
+    for x in [10, 100, 200]:
+        app.new_area()
+        app.set_rect(x, 100, 40, 40)
+    app.select_area(2)
+    app.draw_areas()
+    assert drawn(app) == (["1", "2", "3"], 2, 1)
+    key(app, "Key-l")
+    assert app.outlines.get() is False
+    # The selected area keeps its red outline and number: it is the one being edited
+    assert drawn(app) == (["3"], 0, 1)
+    assert app._area_at(110, 110) == 1  # still there to click on
+    assert bb.load_settings()["outlines"] is False
+    app.outlines.set(True)
+    assert drawn(app) == (["1", "2", "3"], 2, 1)
+    assert bb.load_settings()["outlines"] is True
+
 # Zoom and pan ---------------------------------------------------------------
 
 def under(app, x, y):
