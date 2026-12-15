@@ -508,3 +508,70 @@ def test_pan_with_the_right_or_middle_button(app):
     pan(app, 3, (x, y), (x + 40, y + 30))  # the whole frame is in view: nothing to pan
     centre = app.canvas.winfo_width() / 2, app.canvas.winfo_height() / 2
     assert app.zoom is None and under(app, *centre) == pytest.approx((160, 120))
+
+
+# AI prefill -----------------------------------------------------------------
+
+def scan(app, monkeypatch, fake, step):
+    """Run a scan with `fake` in place of the model and wait for its end."""
+    monkeypatch.setattr(bb, "detect", fake)
+    app.start_scan("faces", dict(bb.AI_DEFAULTS), step, "blur")
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    assert app.scan_cancel is None, "scan never ended"
+
+
+def test_scan_adds_areas_with_ranges(app, monkeypatch):
+    calls = []
+
+    def fake(img, prompt, s):
+        calls.append(img.size)
+        return [(10, 10, 40, 40)]
+    scan(app, monkeypatch, fake, 1.0)
+    assert calls == [(app.info.width, app.info.height)] * 3  # samples at 0, 1, 2 s
+    a = app.areas[-1]
+    assert a.mode == "blur" and a.ranges == [(0.0, 2.5)]
+    assert a.x <= 10 and a.y <= 10 and a.w >= 40 and a.h >= 40
+    assert app.cur == 0 and "1 area" in app.status.get()
+
+
+def test_scan_of_the_current_frame_adds_always_on_areas(app, monkeypatch):
+    scan(app, monkeypatch, lambda img, p, s: [(10, 10, 40, 40), (200, 100, 30, 30)], None)
+    assert len(app.areas) == 2 and all(a.ranges == [] for a in app.areas)
+
+
+def test_scan_error_and_cancel_add_nothing(app, dialogs, monkeypatch):
+    def boom(img, p, s):
+        raise RuntimeError("bad key")
+    scan(app, monkeypatch, boom, 1.0)
+    assert app.areas == [] and "bad key" in dialogs["errors"][-1]
+
+    def slow(img, p, s):
+        time.sleep(0.3)
+        return [(10, 10, 40, 40)]
+    monkeypatch.setattr(bb, "detect", slow)
+    app.start_scan("faces", dict(bb.AI_DEFAULTS), 0.5, "blur")
+    pump(app, 0.2)
+    app.cancel()
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    assert app.areas == [] and "Cancelled" in app.status.get()
+
+
+def test_ai_window_fills_prompt_and_url(app, monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    w = bb.AiWindow(app)
+    w.preset.set("Number plates")
+    w._preset_chosen()
+    assert "plate" in w.prompt.get("1.0", "end").lower()
+    w.provider.set("OpenRouter")
+    w._provider_chosen()
+    assert w.url.get() == "https://openrouter.ai/api/v1"
+    w.url.set("http://my-server:8000/v1")
+    w.provider.set("Other (OpenAI-compatible)")
+    w._provider_chosen()
+    assert w.url.get() == "http://my-server:8000/v1"  # left for the user to type
+    w.destroy()

@@ -33,6 +33,12 @@ them (the video follows the edge) or its middle to move it. Update range
 "Show effect" (E) draws every area's effect on the frame as it will be
 rendered, so only the areas active at that time are covered.
 
+"Find with AI" (AI -> Find areas) asks a vision model what to cover: faces,
+number plates, personal data, or anything described in a prompt, in the
+current frame or in one frame every N s. Each object found becomes an
+ordinary area, active while the object is seen. Any OpenAI-compatible API
+works: Ollama or LM Studio on this PC, or a cloud provider.
+
 The render keeps the source's codec family (H.264, HEVC, VP9, AV1), bit
 depth and colour metadata (HDR included), all audio tracks, subtitles and
 chapters, converting whatever the chosen container cannot hold.
@@ -59,8 +65,10 @@ import tempfile
 import threading
 import tkinter as tk
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -531,6 +539,7 @@ LINK_IOU = 0.3  # a box this close to a track's last box continues the track
 MAX_GROWTH = 4  # split a track whose union passes this many times its mean box area
 MARGIN = 0.1  # grow each area by this share of its size on every side
 AI_IMAGE_PX = 1024  # longest side of the frame sent to the model
+AI_WORKERS = 4  # requests at a time to a cloud provider; a local server gets one
 # Providers with an OpenAI-compatible chat API: name -> (API URL, key variable)
 AI_PROVIDERS = {
     "Ollama (local)": ("http://localhost:11434/v1", ""),
@@ -565,6 +574,12 @@ AI_BOX_Y_FIRST = '"box_2d": [ymin, xmin, ymax, xmax]'
 AI_BOX_X_FIRST = '"bbox_2d": [x1, y1, x2, y2]'
 AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
                "model": "qwen3-vl:4b-instruct", "key": ""}
+
+
+def ai_is_local(url: str) -> bool:
+    """Whether the API runs on this PC, so the frames never leave it."""
+    host = urllib.parse.urlsplit(url.strip()).hostname or ""
+    return host in ("localhost", "::1") or host.startswith("127.")
 
 
 def ai_settings_path() -> Path:
@@ -1125,6 +1140,115 @@ class FfmpegWindow(tk.Toplevel):
         self.note.config(text="Copied.")
 
 
+class AiWindow(tk.Toplevel):
+    """Find areas with a vision model: what to look for (a preset prompt,
+    editable), which frames, which model, and the effect of the new areas."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Find areas with AI")
+        self.transient(app.root)
+        s = load_ai_settings()
+        self.preset = tk.StringVar(value=next(iter(AI_PRESETS)))
+        self.whole = tk.BooleanVar(value=True)
+        self.step = tk.StringVar(value="1")
+        self.provider = tk.StringVar(value=s["provider"])
+        self.url = tk.StringVar(value=s["url"])
+        self.model = tk.StringVar(value=s["model"])
+        self.key = tk.StringVar(value=s["key"])
+        self.mode = tk.StringVar(value=MODES["blur"])
+
+        body = tb.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+
+        def row(r, label, widget, **grid):
+            tb.Label(body, text=label).grid(row=r, column=0, sticky="nw", padx=(0, 10), pady=4)
+            widget.grid(row=r, column=1, sticky="ew", pady=4, **grid)
+
+        box = tb.Combobox(body, textvariable=self.preset, values=list(AI_PRESETS),
+                          state="readonly")
+        box.bind("<<ComboboxSelected>>", lambda e: self._preset_chosen())
+        row(0, "Look for", box)
+        self.prompt = tb.Text(body, height=4, width=56, wrap="word")
+        row(1, "Prompt", self.prompt)
+        self._preset_chosen()
+
+        scope = tb.Frame(body)
+        tb.Radiobutton(scope, text="Current frame", variable=self.whole,
+                       value=False).pack(side="left")
+        tb.Radiobutton(scope, text="Whole video, one frame every", variable=self.whole,
+                       value=True).pack(side="left", padx=(14, 4))
+        tb.Entry(scope, textvariable=self.step, width=5).pack(side="left")
+        tb.Label(scope, text="s").pack(side="left", padx=(4, 0))
+        row(2, "Frames", scope)
+
+        tb.Separator(body).grid(row=3, column=0, columnspan=2, sticky="ew", pady=8)
+        box = tb.Combobox(body, textvariable=self.provider, values=list(AI_PROVIDERS),
+                          state="readonly")
+        box.bind("<<ComboboxSelected>>", lambda e: self._provider_chosen())
+        row(4, "Provider", box)
+        row(5, "API URL", tb.Entry(body, textvariable=self.url))
+        row(6, "Model", tb.Entry(body, textvariable=self.model))
+        row(7, "API key", tb.Entry(body, textvariable=self.key, show="•"))
+        self.where = tb.Label(body, bootstyle="secondary", wraplength=440, justify="left")
+        self.where.grid(row=8, column=1, sticky="w")
+        self.url.trace_add("write", lambda *_: self._show_where())
+        self._show_where()
+
+        tb.Separator(body).grid(row=9, column=0, columnspan=2, sticky="ew", pady=8)
+        row(10, "Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
+                                      state="readonly", width=14))
+
+        buttons = tb.Frame(body)
+        buttons.grid(row=11, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        tb.Button(buttons, text="Close", bootstyle="secondary",
+                  command=self.destroy).pack(side="right")
+        tb.Button(buttons, text="Find areas", icon="stars", bootstyle="primary",
+                  command=self._find).pack(side="right", padx=(0, 6))
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _preset_chosen(self):
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", AI_PRESETS[self.preset.get()])
+
+    def _provider_chosen(self):
+        url = AI_PROVIDERS[self.provider.get()][0]
+        if url:  # "Other" keeps whatever URL is typed
+            self.url.set(url)
+        if self.provider.get() == "Ollama (local)":
+            self.model.set(AI_DEFAULTS["model"])
+
+    def _show_where(self):
+        self.where.config(text=(
+            "The model runs on this PC: the frames stay here." if ai_is_local(self.url.get())
+            else "The frames are sent to this provider's servers. For private videos, "
+                 "use Ollama or LM Studio, which run on this PC."))
+
+    def _find(self):
+        prompt = self.prompt.get("1.0", "end").strip()
+        s = {"provider": self.provider.get(), "url": self.url.get().strip(),
+             "model": self.model.get().strip(), "key": self.key.get().strip()}
+        try:
+            step = float(self.step.get()) if self.whole.get() else None
+            if step is not None and step <= 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Find areas", "The step must be a number of seconds above 0.")
+            return
+        if not (prompt and s["url"] and s["model"]):
+            messagebox.showerror("Find areas", "Fill in the prompt, the API URL and the model.")
+            return
+        try:
+            save_ai_settings(s)
+        except OSError:
+            pass  # not worth stopping the scan: the settings are only a convenience
+        mode = next(k for k, v in MODES.items() if v == self.mode.get())
+        self.destroy()
+        self.app.start_scan(prompt, s, step, mode)
+
+
 class App:
     def __init__(self, root: tk.Tk, path: str | None = None):
         self.root = root
@@ -1164,6 +1288,8 @@ class App:
         self.drag = None
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
+        self.scan_cancel: threading.Event | None = None  # set while an AI scan runs
+        self.scan_mode = "blur"  # effect of the areas the running scan adds
         self.events: queue.Queue = queue.Queue()
         self.worker = FrameWorker(self.events)
         self.worker.start()
@@ -1211,7 +1337,9 @@ class App:
         for text, icon, command, tip in [
                 ("Open video", "film", self.choose_video, "Open a video to cover"),
                 ("Open project", "folder2-open", self.open_project, "Open a project (Ctrl+O)"),
-                ("Save", "save", self.save_project, "Save the project (Ctrl+S)")]:
+                ("Save", "save", self.save_project, "Save the project (Ctrl+S)"),
+                ("Find with AI", "stars", self.find_areas,
+                 "Let an AI model find faces, number plates or personal data and add areas")]:
             b = tb.Button(top, text=text, icon=icon, bootstyle="ghost", command=command)
             b.pack(side="left", padx=(0, 2))
             tb.ToolTip(b, text=tip)
@@ -1420,6 +1548,9 @@ class App:
         view.add_command(label="Fit to window", accelerator="0", command=lambda: self.zoom_to(None))
         view.add_command(label="Actual size", accelerator="1", command=lambda: self.zoom_to(1.0))
         menu.add_cascade(label="View", menu=view)
+        ai = tb.Menu(menu, tearoff=False)
+        ai.add_command(label="Find areas…", command=self.find_areas)
+        menu.add_cascade(label="AI", menu=ai)
         tools = tb.Menu(menu, tearoff=False)
         tools.add_command(label="ffmpeg…", command=self.show_ffmpeg)
         menu.add_cascade(label="Tools", menu=tools)
@@ -2301,6 +2432,9 @@ class App:
         if self.proc and self.proc.poll() is None:
             self.cancelled = True
             self.proc.terminate()
+        if self.scan_cancel:
+            self.scan_cancel.set()
+            self.status.set("Cancelling…")
 
     def _set_busy(self, busy: bool):
         self.render_btn.config(state="disabled" if busy else "normal")
@@ -2325,6 +2459,8 @@ class App:
                     self.progress["value"] = ev[1]
                 elif ev[0] == "done":
                     self._finished(*ev[1:])
+                elif ev[0] == "ai_done":
+                    self._scan_finished(*ev[1:])
         except queue.Empty:
             pass
         self.poll_after = self.root.after(POLL_MS, self._poll)
@@ -2360,9 +2496,80 @@ class App:
             self.status.set("ffmpeg failed.")
             messagebox.showerror("ffmpeg failed", msg[-3000:] or f"Exit code {rc}")
 
+    # AI prefill -------------------------------------------------------------
+
+    def find_areas(self):
+        if not self.info:
+            messagebox.showerror("Find areas", "Open a video first.")
+        elif self.scan_cancel or (self.proc and self.proc.poll() is None):
+            self.status.set("Wait for the render or the scan running to end.")
+        else:
+            AiWindow(self)
+
+    def start_scan(self, prompt: str, s: dict, step: float | None, mode: str):
+        """Ask the model about the frame shown (step None) or one frame every
+        `step` s; the areas are added when every answer is in."""
+        if step is None:
+            times = [self.shown_time if self.shown_time is not None else self.pos.get()]
+        else:
+            times = [i * step for i in range(max(1, math.ceil(self.info.duration / step)))]
+        self.scan_cancel, self.scan_mode = threading.Event(), mode
+        self.progress["value"] = 0
+        self.status.set(f"Asking {s['model']} about {len(times)} frame"
+                        f"{'s' * (len(times) != 1)}…")
+        self._set_busy(True)
+        threading.Thread(target=self._scan, args=(prompt, s, times, step, self.scan_cancel),
+                         daemon=True).start()
+
+    def _scan(self, prompt, s, times, step, cancel: threading.Event):
+        workers = 1 if ai_is_local(s["url"]) else AI_WORKERS
+        samples = []
+        try:
+            reader = FrameReader(self.video, self.info)
+            try:
+                with ThreadPoolExecutor(workers) as pool:
+                    # A batch at a time, so only a few decoded frames are held
+                    for i in range(0, len(times), workers):
+                        if cancel.is_set():
+                            break
+                        frames = [f for t in times[i:i + workers] if (f := reader.get(t))]
+                        found = pool.map(lambda f: detect(f[0], prompt, s), frames)
+                        samples += [(t, boxes) for (_, t), boxes in zip(frames, found)]
+                        self.events.put(("progress", min(100.0, (i + workers) / len(times) * 100)))
+            finally:
+                reader.close()
+            areas = merge_detections(samples, step or 1.0, self.info.duration,
+                                     self.info.width, self.info.height)
+            result = [(rect, None if step is None else rng) for rect, rng in areas]
+        except Exception as e:  # shown to the user; the app goes on
+            result = e
+        self.events.put(("ai_done", result, cancel.is_set()))
+
+    def _scan_finished(self, result, cancelled: bool):
+        self._set_busy(False)
+        self.scan_cancel = None
+        self.progress["value"] = 0
+        if cancelled:
+            self.status.set("Cancelled.")
+        elif isinstance(result, Exception):
+            self.status.set("The AI scan failed.")
+            messagebox.showerror("AI scan failed", str(result))
+        elif not result:
+            self.status.set("The AI found nothing to cover.")
+        else:
+            first = len(self.areas)
+            for (x, y, w, h), rng in result:
+                self.areas.append(Area(x, y, w, h, self.scan_mode, ranges=[rng] if rng else []))
+            self.select_area(first)
+            n = len(result)
+            self.status.set(f"The AI found {n} area{'s' * (n != 1)}: check them, "
+                            "then adjust or delete any.")
+
     def close(self):
-        if self.proc and self.proc.poll() is None:
-            if not messagebox.askyesno("Quit", "A render is running. Stop it and quit?"):
+        running = ("A render" if self.proc and self.proc.poll() is None
+                   else "An AI scan" if self.scan_cancel else None)
+        if running:
+            if not messagebox.askyesno("Quit", f"{running} is running. Stop it and quit?"):
                 return
             self.cancel()
         elif not self._confirm_discard():
