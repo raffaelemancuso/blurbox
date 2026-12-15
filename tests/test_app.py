@@ -3,7 +3,10 @@ feature, walking through its behaviour. Needs a display (skipped without
 one) and ffmpeg for the test video."""
 
 import json
+from pathlib import Path
 import shutil
+import subprocess
+import sys
 import time
 import tkinter as tk
 
@@ -913,6 +916,18 @@ class Drop:
 
 def test_the_window_takes_dropped_files(app):
     assert app.root.bind("<<Drop>>")
+
+
+def test_a_plain_tk_root_takes_dropped_files_too():
+    # main() opens the app on a tk.Tk, to which tkinterdnd2 gives no methods;
+    # the other tests use a Toplevel, which has them. In a process of its own:
+    # a second Tk in this one fails now and then on Windows
+    code = ("import tkinter as tk, blurbox as bb; r = tk.Tk(); r.withdraw(); "
+            "a = bb.App(r, None); print(bool(r.bind('<<Drop>>'))); a.close()")
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=60, cwd=Path(bb.__file__).parent)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "True"
 
 
 def test_dropping_a_video_opens_it(app, dialogs, media, tmp_path):

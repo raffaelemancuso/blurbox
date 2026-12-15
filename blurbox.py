@@ -1870,6 +1870,9 @@ class App:
         try:  # files dropped on the window open as with File > Open
             from tkinterdnd2 import DND_FILES, TkinterDnD
             TkinterDnD.require(root)
+            if not isinstance(root, tk.BaseWidget):  # a tk.Tk, as main() makes:
+                # tkinterdnd2 equips only widgets and its own Tk, tk.Tk + DnDWrapper
+                root.__class__ = type("Tk", (type(root), TkinterDnD.DnDWrapper), {})
             root.drop_target_register(DND_FILES)
             root.dnd_bind("<<Drop>>", self._drop)
         except (ImportError, RuntimeError, tk.TclError):
