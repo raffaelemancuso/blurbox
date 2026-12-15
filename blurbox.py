@@ -567,6 +567,8 @@ def run_ffmpeg(cmd: list[str], duration: float, progress,
                 if key == "out_time_us" and value.isdigit():
                     progress(min(100.0, int(value) / 1e6 / duration * 100))
             rc = proc.wait()
+            if rc == 0:  # the last report can stop short of the duration
+                progress(100.0)
         except BaseException:  # Ctrl+C on the command line: ffmpeg has no console to get it
             proc.kill()
             proc.wait()

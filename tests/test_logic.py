@@ -442,3 +442,16 @@ def test_scan_video_without_tk(media, monkeypatch):
     one = bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [1.0], None,
                         threading.Event(), done.append)
     assert one[0][1] is None
+
+
+def test_run_ffmpeg_ends_at_100_only_when_the_render_succeeds():
+    """ffmpeg's last report can stop short of the duration (98% with
+    Ubuntu's ffmpeg 6.1): a finished render still shows 100%."""
+    import sys
+    report = "print('out_time_us=2940000'); print('progress=end'); raise SystemExit({})"
+    seen = []
+    assert bb.run_ffmpeg([sys.executable, "-c", report.format(0)], 3.0, seen.append)[0] == 0
+    assert seen == [98.0, 100.0]
+    seen.clear()
+    assert bb.run_ffmpeg([sys.executable, "-c", report.format(1)], 3.0, seen.append)[0] == 1
+    assert seen == [98.0]
