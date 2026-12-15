@@ -1524,7 +1524,9 @@ class App:
         tb.ToolTip(crf, text="CRF: lower = better quality and a bigger file")
         tb.Label(top, text="Quality").pack(side="right")
         tb.Separator(top, orient="vertical").pack(side="right", fill="y", padx=8, pady=4)
-        for icon, command, tip in [("terminal", self.show_ffmpeg, "ffmpeg and the render command"),
+        for icon, command, tip in [("terminal", self.show_ffmpeg,
+                                    "Show the ffmpeg command Render will run, ready to copy, "
+                                    "and which ffmpeg and encoders are used"),
                                    ("moon-stars", self._toggle_theme, "Dark theme on/off")]:
             b = tb.Button(top, icon=icon, icon_only=True, bootstyle="ghost", command=command)
             b.pack(side="right", padx=(2, 0))
