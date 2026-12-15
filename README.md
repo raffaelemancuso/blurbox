@@ -204,12 +204,18 @@ what to hide, and adds an area for each thing it finds:
   the next one starts where it ends, so the object stays covered on its way
   between the frames asked about. Off, only boxes that overlap join.
 - **Moving areas** (off by default): an object seen in several frames gets
-  one area that moves with it, its box at each frame asked about and in a
-  straight line between them, in the preview and the render alike, so it
+  one area that moves with it, in the preview and the render alike, so it
   covers little more than the object, where a still area covers its whole
-  way. Off by default for now: between the frames asked about the area
-  goes in a straight line, so a face that turns quickly can slip partly
-  out of it.
+  way.
+- **Follow them at every frame** (on by default, with Moving areas): between
+  the frames asked about, each moving area follows its object frame by
+  frame by how it looks, and meets the model's box at each frame asked
+  about, so it keeps covering a face that turns or speeds up; it also
+  follows it half a step before the first frame and after the last. Off,
+  the area goes in a straight line from one frame asked about to the next,
+  and a face that turns quickly can slip partly out of it. Following takes
+  about 3 s per minute of video for each object on screen at once, on top
+  of the model's time.
 - **Effect**: blur by default, and each area can be changed afterwards.
 
 The window starts from the defaults set in **AI → Settings…**, which also

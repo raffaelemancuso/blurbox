@@ -11,6 +11,7 @@ from PIL import Image
 
 import blurbox as bb
 from blurbox import Area, VideoInfo
+from conftest import moving_frames
 
 ALL_ENCODERS = frozenset({"libx264", "libx265", "libsvtav1", "libvpx-vp9", "libopus",
                           "aac", "alac", "flac", "mov_text", "webvtt"})
@@ -433,6 +434,36 @@ def test_merge_can_make_moving_areas():
     assert [a[2] for a in areas if not a[2]] == [[]]  # seen once: a still area
 
 
+def near(a, b, px=2) -> bool:
+    return max(abs(p - q) for p, q in zip(a, b)) <= px
+
+
+def test_tracking_follows_an_object_between_two_keys():
+    frames, truth = moving_frames()
+    keys, = bb.track_keys(iter(frames), [[truth[0], truth[-1]]], fps=10.0, reach=0.0)
+    a = Area(keys=keys)
+    for t, *box in truth:
+        assert near(a.rect_at(t), box), t
+    # A straight line between the two keys misses it by 120 px halfway
+    assert Area(keys=[truth[0], truth[-1]]).rect_at(1.2)[1] == 40
+    assert len(keys) < len(truth)  # only the keys a straight line cannot do without
+
+
+def test_tracking_follows_an_object_before_its_first_key_and_after_its_last():
+    frames, truth = moving_frames()
+    keys, = bb.track_keys(iter(frames), [[truth[5], truth[19]]], fps=10.0, reach=0.5)
+    a = Area(keys=keys)
+    for t, *box in truth:
+        assert near(a.rect_at(t), box), t
+
+
+def test_simplify_keeps_only_the_keys_a_straight_line_needs():
+    line = [(float(t), 10 * t, 0, 20, 20) for t in range(6)]
+    assert bb.simplify_keys(line, 1) == [line[0], line[-1]]
+    bent = line[:3] + [(3.0, 30, 9, 20, 20)] + line[4:]
+    assert bb.simplify_keys(bent, 1) == [line[0], line[2], bent[3], line[4], line[5]]
+
+
 def test_merge_follows_only_a_box_of_about_the_same_size():
     face, crowd = (100, 100, 40, 40), (100, 100, 100, 100)  # same corner, 2.5 times larger
     areas = bb.merge_detections([(0.0, [face]), (1.0, [crowd])], 1.0, 10.0, 640, 360)
@@ -485,7 +516,7 @@ def test_ai_settings_hold_the_defaults_of_a_scan(tmp_path, monkeypatch):
     s = bb.load_ai_settings()
     assert ([s[k] for k in ("look_for", "prompt", "frames", "step", "effect", "workers")]
             == ["Faces", "", "video", "0.5", "blur", "4"])
-    assert s["follow"] == "on" and s["moving"] == "off"
+    assert s["follow"] == "on" and s["moving"] == "off" and s["track"] == "on"
     bb.save_ai_settings({**s, "look_for": "Number plates", "frames": "frame", "step": "2.5",
                          "effect": "black", "workers": "2"})
     s = bb.load_ai_settings()
@@ -502,9 +533,9 @@ def test_ai_settings_out_of_range_fall_back_to_the_defaults(tmp_path, monkeypatc
     for workers in ("0", "x", "17"):
         bb.ai_settings_path().write_text(json.dumps({
             "look_for": "Cats", "frames": "some", "step": "-1", "effect": "glow",
-            "workers": workers, "follow": "yes", "moving": 1}), encoding="utf-8")
+            "workers": workers, "follow": "yes", "moving": 1, "track": ""}), encoding="utf-8")
         s = bb.load_ai_settings()
-        for k in ("look_for", "frames", "step", "effect", "workers", "follow", "moving"):
+        for k in ("look_for", "frames", "step", "effect", "workers", "follow", "moving", "track"):
             assert s[k] == bb.AI_DEFAULTS[k]
 
 
@@ -629,6 +660,42 @@ def test_scan_video_without_tk(media, monkeypatch):
 
 
 @pytest.mark.media
+def test_scan_video_tracks_moving_areas_between_the_frames_asked_about(tmp_path, monkeypatch):
+    import threading
+
+    import av
+    frames, truth = moving_frames()
+    video = tmp_path / "curve.mp4"
+    with av.open(str(video), "w") as c:
+        s = c.add_stream("libx264", rate=10)
+        s.width, s.height, s.pix_fmt, s.options = 320, 240, "yuv444p", {"qp": "0"}
+        for _, img in frames:
+            for p in s.encode(av.VideoFrame.from_ndarray(img, format="gray").reformat(
+                    format="yuv444p")):
+                c.mux(p)
+        for p in s.encode():
+            c.mux(p)
+    info = bb.probe(video)
+    asked = iter([[truth[0][1:]], [truth[12][1:]], [truth[24][1:]]])
+    monkeypatch.setattr(bb, "detect", lambda img, p, s: next(asked))
+    monkeypatch.setattr(bb, "LINK_DIST", 6)  # the frames asked about are far apart here
+
+    def center(r):
+        return r[0] + r[2] / 2, r[1] + r[3] / 2
+    found = {}
+    for track in ("on", "off"):
+        asked = iter([[truth[0][1:]], [truth[12][1:]], [truth[24][1:]]])
+        (_, _, keys), = bb.scan_video(video, info, "squares",
+                                      {**bb.AI_DEFAULTS, "workers": "1", "moving": "on",
+                                       "track": track},
+                                      [0.0, 1.2, 2.4], 1.2, threading.Event(), lambda pct: None)
+        found[track] = Area(keys=keys)
+    for t, *box in truth:
+        assert near(center(found["on"].rect_at(t)), center(box)), t
+    assert not near(center(found["off"].rect_at(0.6)), center(truth[6][1:]), 20)
+
+
+@pytest.mark.media
 def test_scan_video_follows_moving_objects_as_the_settings_say(media, monkeypatch):
     import threading
     info = bb.probe(media["mp4"])
@@ -645,7 +712,8 @@ def test_scan_video_follows_moving_objects_as_the_settings_say(media, monkeypatc
     assert all(keys == [] for _, _, keys in found["on"])
     seen = []
     (rect, rng, keys), = bb.scan_video(media["mp4"], info, "faces",
-                                       {**bb.AI_DEFAULTS, "workers": "1", "moving": "on"},
+                                       {**bb.AI_DEFAULTS, "workers": "1", "moving": "on",
+                                        "track": "off"},  # its boxes match nothing to follow
                                        times, 1.0, threading.Event(), lambda pct: None)
     assert len(keys) == 3 and rng == pytest.approx((0.0, 2.5))
 

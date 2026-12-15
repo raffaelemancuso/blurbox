@@ -19,6 +19,26 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True)
 
 
+def moving_frames(n: int = 25, fps: float = 10.0):
+    """Gray frames of a textured square going along a curve over a still
+    textured background, at `fps`, with the square's true box at each."""
+    import math
+
+    import numpy as np
+    rng = np.random.default_rng(7)
+    bg = rng.integers(0, 256, (240, 320), dtype=np.uint8)
+    obj = rng.integers(0, 256, (30, 30), dtype=np.uint8)
+    frames, truth = [], []
+    for k in range(n):
+        f = k / (n - 1)
+        x, y = round(40 + 200 * f), round(40 + 120 * math.sin(math.pi * f))
+        img = bg.copy()
+        img[y:y + 30, x:x + 30] = obj
+        frames.append((k / fps, img))
+        truth.append((k / fps, x, y, 30, 30))
+    return frames, truth
+
+
 def ffprobe_json(path: Path) -> dict:
     res = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters",
                           "-of", "json", str(path)], capture_output=True, text=True, check=True)

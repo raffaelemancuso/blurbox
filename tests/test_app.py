@@ -720,7 +720,10 @@ def test_find_areas_starts_from_the_ai_settings(app):
     w = bb.AiWindow(app)
     assert w.preset.get() == "Number plates" and "plate" in w.prompt.get("1.0", "end").lower()
     assert (w.whole.get(), w.step.get(), w.mode.get()) == (False, "2", bb.MODES["pixelate"])
-    assert w.follow.get() is False and w.moving.get() is False
+    assert w.follow.get() is False and w.moving.get() is False and w.track.get() is True
+    assert "disabled" in w.track_box.state()  # it follows moving areas only
+    w.moving.set(True)
+    assert "disabled" not in w.track_box.state()
     w.preset.set("Faces")
     w._preset_chosen()
     assert "face" in w.prompt.get("1.0", "end").lower()
@@ -757,12 +760,13 @@ def test_ai_settings_window_saves_the_defaults(app, dialogs):
     w.workers.set("2")
     w.follow.set(False)
     w.moving.set(True)
+    w.track.set(False)
     w._save()
     s = bb.load_ai_settings()
     assert ([s[k] for k in ("model", "look_for", "prompt", "frames", "step", "effect", "workers",
-                            "follow", "moving")]
+                            "follow", "moving", "track")]
             == ["qwen3-vl:8b-instruct", "Screens and documents", "", "frame", "3", "black", "2",
-                "off", "on"])
+                "off", "on", "off"])
     assert not w.winfo_exists() and dialogs["errors"] == []
 
 

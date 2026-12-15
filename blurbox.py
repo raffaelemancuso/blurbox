@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["av>=18", "darkdetect>=0.8", "pillow>=10", "tkinterdnd2>=0.7",
+# dependencies = ["av>=18", "darkdetect>=0.8", "numpy>=2", "pillow>=10", "tkinterdnd2>=0.7",
 #                 "ttkbootstrap>=2.2.3"]
 # ///
 """Cover fixed areas of a video with a black box, a blur or pixelation, each
@@ -79,6 +79,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import av
 import darkdetect
+import numpy as np
 import ttkbootstrap as tb
 from PIL import Image, ImageTk
 
@@ -948,6 +949,8 @@ LINK_DIST = 2
 LINK_SIZE = 2
 MAX_GROWTH = 4  # split a track whose union passes this many times its mean box area
 MARGIN = 0.1  # grow each area by this share of its size on every side
+TRACK_PX = 16  # follow an object on crops averaged down so its box is about this wide
+TRACK_TOL = 1  # px: a moving area keeps only the keys a straight line misses by more
 AI_IMAGE_PX = 1024  # longest side of the frame sent to the model
 AI_WORKERS = 4  # requests at a time: Ollama took 1.1 s a frame so, 3 s one at a time
 AI_RETRIES = 3  # tries again after a rate limit (429) or a server error (5xx)
@@ -988,7 +991,8 @@ AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
                "model": "qwen3-vl:4b-instruct", "key": "",
                # Where Find areas starts; prompt "" stands for look_for's preset
                "look_for": "Faces", "prompt": "", "frames": "video", "step": "0.5",
-               "effect": "blur", "workers": str(AI_WORKERS), "follow": "on", "moving": "off"}
+               "effect": "blur", "workers": str(AI_WORKERS), "follow": "on", "moving": "off",
+               "track": "on"}
 
 
 def ai_prompt(s: dict) -> str:
@@ -1003,7 +1007,8 @@ def ai_value_ok(k: str, v: str) -> bool:
                 "effect": lambda: v in MODES, "step": lambda: 0 < float(v) < math.inf,
                 "workers": lambda: 1 <= int(v) <= AI_MAX_WORKERS,
                 "follow": lambda: v in ("on", "off"),
-                "moving": lambda: v in ("on", "off")}.get(k, lambda: True)()
+                "moving": lambda: v in ("on", "off"),
+                "track": lambda: v in ("on", "off")}.get(k, lambda: True)()
     except ValueError:
         return False
 
@@ -1282,6 +1287,169 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
     return areas
 
 
+def _down(a: np.ndarray, f: int) -> np.ndarray:
+    """`a` averaged over f×f blocks."""
+    if f == 1:
+        return a
+    h, w = a.shape[0] // f * f, a.shape[1] // f * f
+    return a[:h, :w].reshape(h // f, f, w // f, f).mean(axis=(1, 3))
+
+
+def _best(area: np.ndarray, tpl: np.ndarray) -> tuple[int, int] | None:
+    """Where in `area` the spot most like `tpl` starts (least squared
+    difference), or None if `area` is smaller than it."""
+    th, tw = tpl.shape
+    if area.shape[0] < th or area.shape[1] < tw:
+        return None
+    windows = np.lib.stride_tricks.sliding_window_view(area, (th, tw))
+    dy, dx = np.unravel_index(np.argmin(((windows - tpl) ** 2).sum(axis=(2, 3))),
+                              windows.shape[:2])
+    return int(dx), int(dy)
+
+
+class _Tracker:
+    """Follow one object from frame to frame by how it looked in the frame
+    before: first near where it was, on crops averaged down so its box is
+    about TRACK_PX wide, then within a block of that at full resolution."""
+
+    def __init__(self, gray: np.ndarray, box):
+        x, y, w, h = box
+        self.cx, self.cy = x + w / 2, y + h / 2
+        self.f = max(1, round(max(w, h) / TRACK_PX))  # averaging factor
+        self.w, self.h = max(4, round(w / self.f)) * self.f, max(4, round(h / self.f)) * self.f
+        # How far it may move from one frame to the next: a box, in scaled px
+        self.reach = max(4, self.w // self.f, self.h // self.f)
+        self._look(gray)
+
+    def _crop(self, gray: np.ndarray, w: int, h: int):
+        """The w×h crop around the center, moved inside the frame if it
+        sticks out, and its top left corner."""
+        w, h = min(w, gray.shape[1]), min(h, gray.shape[0])
+        x0 = int(min(max(round(self.cx - w / 2), 0), gray.shape[1] - w))
+        y0 = int(min(max(round(self.cy - h / 2), 0), gray.shape[0] - h))
+        return gray[y0:y0 + h, x0:x0 + w].astype(np.float32), x0, y0
+
+    def _look(self, gray: np.ndarray):
+        """Remember how the object looks now."""
+        self.fine = self._crop(gray, self.w, self.h)[0]
+        self.coarse = _down(self.fine, self.f)
+
+    def step(self, gray: np.ndarray) -> tuple[float, float]:
+        """The object's center in the next frame."""
+        f, (th, tw) = self.f, self.fine.shape
+        area, x0, y0 = self._crop(gray, tw + 2 * self.reach * f, th + 2 * self.reach * f)
+        if (at := _best(_down(area, f), self.coarse)) is not None:
+            self.cx, self.cy = x0 + at[0] * f + tw / 2, y0 + at[1] * f + th / 2
+        if f > 1:
+            area, x0, y0 = self._crop(gray, tw + 2 * f, th + 2 * f)
+            if (at := _best(area, self.fine)) is not None:
+                self.cx, self.cy = x0 + at[0] + tw / 2, y0 + at[1] + th / 2
+        self._look(gray)
+        return self.cx, self.cy
+
+
+def simplify_keys(keys: list[tuple], tol: float) -> list[tuple]:
+    """The keys without those a straight line between their neighbours
+    passes within `tol` px of (Ramer-Douglas-Peucker); the first and last stay."""
+    keep, todo = {0, len(keys) - 1}, [(0, len(keys) - 1)]
+    while todo:
+        a, b = todo.pop()
+        (ta, *pa), (tb, *pb) = keys[a], keys[b]
+        worst, at = tol, None
+        for m in range(a + 1, b):
+            f = (keys[m][0] - ta) / (tb - ta) if tb > ta else 0.0
+            d = max(abs(v - (p + (q - p) * f)) for v, p, q in zip(keys[m][1:], pa, pb))
+            if d > worst:
+                worst, at = d, m
+        if at is not None:
+            keep.add(at)
+            todo += [(a, at), (at, b)]
+    return [keys[i] for i in sorted(keep)]
+
+
+def track_keys(frames, tracks: list[list[tuple]], fps: float, reach: float) -> list[list[tuple]]:
+    """Follow each track's object at every frame of `frames`, (t, gray
+    array) in time order. A track's keys (t, x, y, w, h) are where the model
+    saw it; between two keys the object is followed from the first, and the
+    gap left at the second is closed little by little along the way, so the
+    path meets every key. It is followed `reach` s before the first key and
+    after the last too. Returns each track's keys at every frame, sizes in a
+    straight line between the model's, less those a straight line can do
+    without."""
+    pad = 0.5 / fps
+    recent: deque = deque(maxlen=int(reach * fps) + 2)  # for following backwards
+    paths = [[] for _ in tracks]  # (t, cx, cy)
+    state = [None] * len(tracks)  # None: not started; "done"; or the follow under way
+
+    def center(k):
+        return k[1] + k[3] / 2, k[2] + k[4] / 2
+
+    for t, gray in frames:
+        recent.append((t, gray))
+        for i, keys in enumerate(tracks):
+            st = state[i]
+            if st == "done":
+                continue
+            if st is None:
+                if t < keys[0][0] - pad:
+                    continue
+                back = _Tracker(gray, keys[0][1:])
+                before = [(bt, *back.step(bg)) for bt, bg in reversed(list(recent)[:-1])
+                          if bt >= keys[0][0] - reach - pad]
+                paths[i] = before[::-1] + [(keys[0][0], *center(keys[0]))]
+                state[i] = {"tr": _Tracker(gray, keys[0][1:]), "seg": 0, "run": []}
+                continue
+            cx, cy = st["tr"].step(gray)
+            j = st["seg"]
+            if j + 1 < len(keys):
+                t0, t1 = keys[j][0], keys[j + 1][0]
+                if t < t1 - pad:
+                    st["run"].append((t, cx, cy))
+                    continue
+                # The next key: close the gap along the way since the last one
+                kx, ky = center(keys[j + 1])
+                ex, ey = kx - cx, ky - cy
+                for rt, rx, ry in st["run"]:
+                    f = (rt - t0) / (t1 - t0) if t1 > t0 else 1.0
+                    paths[i].append((rt, rx + ex * f, ry + ey * f))
+                paths[i].append((t1, kx, ky))
+                st.update(tr=_Tracker(gray, keys[j + 1][1:]), seg=j + 1, run=[])
+            elif t <= keys[-1][0] + reach + pad:
+                paths[i].append((t, cx, cy))
+            else:
+                state[i] = "done"
+    out = []
+    for i, keys in enumerate(tracks):
+        st = state[i]
+        if isinstance(st, dict):  # the frames ended before its next key
+            paths[i] += st["run"]
+        sizes = Area(keys=[(k[0], 0, 0, k[3], k[4]) for k in keys])
+        boxes = []
+        for t, cx, cy in paths[i] or [(k[0], *center(k)) for k in keys]:
+            _, _, w, h = sizes.rect_at(t)
+            boxes.append((t, round(cx - w / 2), round(cy - h / 2), w, h))
+        out.append(simplify_keys(boxes, TRACK_TOL))
+    return out
+
+
+def _gray_frames(video: Path, info: "VideoInfo", start: float, end: float,
+                 cancel: threading.Event, progress):
+    """Every frame from `start` to `end` s, as (t, gray array), upright."""
+    reader = FrameReader(video, info)
+    try:
+        n = max(1, round((end - start) * info.fps))
+        for k in range(n + 1):
+            if cancel.is_set():
+                return
+            got = reader.gray(start + k / info.fps)
+            if got is None:
+                return
+            yield got[1], got[0]
+            progress(min(100.0, (k + 1) / (n + 1) * 100))
+    finally:
+        reader.close()
+
+
 def scan_times(duration: float, step: float) -> list[float]:
     """The times of the frames a scan asks about: one every `step` s."""
     return [i * step for i in range(max(1, math.ceil(duration / step)))]
@@ -1293,8 +1461,12 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
     """Ask the model in the settings `s` about the frames at `times` and turn
     its boxes into areas, each with its time range (None when `step` is None:
     one frame, so always on). Stops early once `cancel` is set; `progress`
-    gets the percentage done."""
+    gets the percentage done. With moving areas and tracking on, each moving
+    area is then followed frame by frame between the frames asked about."""
     workers = int(s.get("workers") or AI_WORKERS)
+    moving = step is not None and s.get("moving", AI_DEFAULTS["moving"]) == "on"
+    track = moving and s.get("track", AI_DEFAULTS["track"]) == "on"
+    share = 90.0 if track else 100.0  # of the progress, for the model's part
     samples = []
     reader = FrameReader(video, info)
     try:
@@ -1306,13 +1478,21 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
                 frames = [f for t in times[i:i + workers] if (f := reader.get(t))]
                 found = pool.map(lambda f: detect(f[0], prompt, s), frames)
                 samples += [(t, boxes) for (_, t), boxes in zip(frames, found)]
-                progress(min(100.0, (i + workers) / len(times) * 100))
+                progress(min(share, (i + workers) / len(times) * share))
     finally:
         reader.close()
-    moving = step is not None and s.get("moving", AI_DEFAULTS["moving"]) == "on"
     areas = merge_detections(samples, step or 1.0, info.duration, info.width, info.height,
                              follow=s.get("follow", AI_DEFAULTS["follow"]) == "on",
                              moving=moving)
+    todo = [i for i, a in enumerate(areas) if moving and a[2]] if track else []
+    if todo and not cancel.is_set():
+        start = min(areas[i][1][0] for i in todo)
+        end = max(areas[i][1][1] for i in todo)
+        frames = _gray_frames(video, info, start, end, cancel,
+                              lambda pct: progress(share + pct * (100 - share) / 100))
+        tracked = track_keys(frames, [areas[i][2] for i in todo], info.fps, step / 2)
+        for i, keys in zip(todo, tracked):
+            areas[i] = (areas[i][0], areas[i][1], keys)
     # (rect, time range, keys): no keys for a still area
     return [(a[0], None if step is None else a[1], a[2] if moving else []) for a in areas]
 
@@ -1331,6 +1511,7 @@ class FrameReader:
         # PyAV returns frames unrotated; ffmpeg (and the filter) rotate them
         self.transpose = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
                           270: Image.Transpose.ROTATE_90}.get(info.rotation)
+        self.rotation = info.rotation
         # Keep at most ~200 MB of decoded YUV 4:2:0 frames
         per_frame = info.width * info.height * 1.5
         self.recent: deque = deque(maxlen=int(min(64, max(2, 200e6 // per_frame))))
@@ -1374,6 +1555,15 @@ class FrameReader:
         if self.transpose is not None:
             img = img.transpose(self.transpose)
         return img, frame.time - self.t0
+
+    def gray(self, t: float) -> tuple[np.ndarray, float] | None:
+        """Like get, as a gray (luma) array."""
+        frame = self._find(self.t0 + t)
+        if frame is None:
+            return None
+        a = frame.to_ndarray(format="gray")
+        a = {90: np.rot90(a, -1), 180: np.rot90(a, 2), 270: np.rot90(a, 1)}.get(self.rotation, a)
+        return np.ascontiguousarray(a), frame.time - self.t0
 
     def _find(self, target: float):
         r = self.recent
@@ -1834,6 +2024,7 @@ class ScanChoices(tk.Toplevel):
         self.step = tk.StringVar(value=s["step"])
         self.follow = tk.BooleanVar(value=s["follow"] == "on")
         self.moving = tk.BooleanVar(value=s["moving"] == "on")
+        self.track = tk.BooleanVar(value=s["track"] == "on")
         self.mode = tk.StringVar(value=MODES[s["effect"]])
         box = tb.Combobox(body, textvariable=self.preset, values=list(AI_PRESETS),
                           state="readonly")
@@ -1863,8 +2054,21 @@ class ScanChoices(tk.Toplevel):
                                 "moves with it, at every frame, in straight lines between "
                                 "the frames asked about, so it covers little more than the "
                                 "object. Off: an area stays still, around the object's way")
+        self.track_box = tb.Checkbutton(body, text="Follow them at every frame",
+                                        variable=self.track)
+        row(None, self.track_box, sticky="w", padx=(22, 0))
+        tb.ToolTip(self.track_box, text="On: between the frames asked about, each moving "
+                                        "area follows its object at every frame, by how it "
+                                        "looks, so it keeps covering an object that turns or "
+                                        "speeds up. Off: a straight line from one frame asked "
+                                        "about to the next")
+        self.moving.trace_add("write", lambda *_: self._moving_changed())
+        self._moving_changed()
         row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
                                   state="readonly", width=14), sticky="w")
+
+    def _moving_changed(self):
+        self.track_box.state(["!disabled" if self.moving.get() else "disabled"])
 
     def _preset_chosen(self):
         self.prompt.delete("1.0", "end")
@@ -1885,7 +2089,8 @@ class ScanChoices(tk.Toplevel):
                 "frames": "video" if self.whole.get() else "frame", "step": step,
                 "effect": next(k for k, v in MODES.items() if v == self.mode.get()),
                 "follow": "on" if self.follow.get() else "off",
-                "moving": "on" if self.moving.get() else "off"}
+                "moving": "on" if self.moving.get() else "off",
+                "track": "on" if self.track.get() else "off"}
 
 
 class AiSettingsWindow(ScanChoices):
