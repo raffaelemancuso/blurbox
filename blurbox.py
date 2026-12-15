@@ -107,7 +107,8 @@ SHORTCUTS = [
     ("Enter", "Add the range (Update range while editing)"),
     ("Esc", "Cancel the range edit"),
     ("E", "Show effect on/off"),
-    ("Ctrl+Z", "Undo the last merge of areas"),
+    ("Shift+click / Ctrl+click", "Add an area to the selection, or take it out"),
+    ("Ctrl+Z", "Undo the last merge or deletion of areas"),
     ("N", "Numbers on/off: off shows only the areas covering this frame"),
     ("+ / -", "Zoom in / out (also the mouse wheel)"),
     ("0 / 1", "Fit the frame to the window / actual size"),
@@ -2095,6 +2096,8 @@ class App:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda e: self.render_canvas())
         self.canvas.bind("<ButtonPress-1>", self._press)
+        for mod in ("Shift", "Control"):  # as in the list of areas
+            self.canvas.bind(f"<{mod}-ButtonPress-1>", self._toggle_press)
         self.canvas.bind("<B1-Motion>", self._motion)
         self.canvas.bind("<ButtonRelease-1>", lambda e: setattr(self, "drag", None))
         self.canvas.bind("<Motion>", self._hover)
@@ -2151,6 +2154,8 @@ class App:
                   command=self.duplicate_area).pack(side="left", padx=4)
         tb.Button(ab, text="Delete", icon="trash3", bootstyle="danger-outline",
                   command=self.delete_area).pack(side="right")
+        tb.Button(ab, text="Delete all", icon="trash3-fill", bootstyle="danger-outline",
+                  command=self.delete_all).pack(side="right", padx=(0, 4))
 
         sec = self._section(side, "Selected area")
         sec.columnconfigure(1, weight=1)
@@ -2256,10 +2261,11 @@ class App:
         area.add_command(label="New area", command=self.new_area)
         area.add_command(label="Duplicate", command=self.duplicate_area)
         area.add_command(label="Delete", command=self.delete_area)
+        area.add_command(label="Delete all areas…", command=self.delete_all)
         area.add_separator()
         area.add_command(label="Merge nearby areas…", command=lambda: self.info and MergeWindow(self))
         area.add_command(label="Merge selected", command=self.merge_selected)
-        area.add_command(label="Undo merge", accelerator="Ctrl+Z", command=self.undo_last)
+        area.add_command(label="Undo", accelerator="Ctrl+Z", command=self.undo_last)
         menu.add_cascade(label="Area", menu=area)
         view = tb.Menu(menu, tearoff=False)
         view.add_checkbutton(label="Show effect", accelerator="E", variable=self.show_effect)
@@ -2641,30 +2647,31 @@ class App:
     def _hidden(self, i: int) -> bool:
         """Whether area `i` is left off the frame: with Numbers off, an area
         not covering this frame, unless it is the selected one."""
-        if self.numbers.get() or i == self.cur:
+        if self.numbers.get() or i == self.cur or i in self.area_list.curselection():
             return False
         t = self.shown_time if self.shown_time is not None else self.pos.get()
         return not self.areas[i].active(t, 0.5 / self.info.fps)
 
     def draw_areas(self):
-        """Outlines: the selected area red, the others yellow; thin and marked
+        """Outlines: the selected areas red, the others yellow; thin and marked
         "off" when the area is not active at the current time. With Numbers
-        off, no numbers, and only the areas active now and the selected one."""
+        off, no numbers, and only the areas active now and the selected ones."""
         self.canvas.delete("rect")
         if self.frame is None or self.loading:
             return
         t = self.shown_time if self.shown_time is not None else self.pos.get()
         pad = 0.5 / self.info.fps
-        order = [i for i in range(len(self.areas)) if i != self.cur]
-        order += [self.cur] if self.cur is not None else []
-        for i in order:  # selected area last, on top
+        sel = set(self.area_list.curselection()) | {self.cur}
+        # Selected areas last, on top, and the one being edited above them
+        order = sorted(range(len(self.areas)), key=lambda i: (i == self.cur, i in sel))
+        for i in order:
             a = self.areas[i]
             if (not a.full and (a.w <= 0 or a.h <= 0)) or self._hidden(i):
                 continue
             x, y, w, h = (0, 0, self.info.width, self.info.height) if a.full else (a.x, a.y, a.w, a.h)
             c = [self.offx + x * self.scale, self.offy + y * self.scale,
                  self.offx + (x + w) * self.scale, self.offy + (y + h) * self.scale]
-            color = "#ff3030" if i == self.cur else "#ffd000"
+            color = "#ff3030" if i in sel else "#ffd000"
             # Thin outline and "off" when the area is not covering this frame
             # (Tk on Windows draws wide dashed lines as grey dots, so no dashes)
             on = a.active(t, pad)
@@ -2857,7 +2864,7 @@ class App:
         """Undo the last merge, if the areas are still as it left them:
         undoing it after other edits would throw those away."""
         if self.undo is None:
-            self.status.set("Nothing to undo: Ctrl+Z undoes a merge of areas.")
+            self.status.set("Nothing to undo: Ctrl+Z undoes a merge or a deletion of areas.")
             return
         what, before, after = self.undo
         self.undo = None
@@ -2901,13 +2908,28 @@ class App:
         self.select_area(self.cur + 1)
 
     def delete_area(self):
-        if self.cur is None:
-            return
+        """Delete the selected areas: those picked in the list or with
+        Shift+click on the frame, and the one being edited."""
+        gone = set(self.area_list.curselection()) | ({self.cur} - {None})
+        if gone:
+            self._delete(gone, f"{len(gone)} areas" if len(gone) > 1 else f"area {min(gone) + 1}")
+
+    def delete_all(self):
+        n = len(self.areas)
+        if n and messagebox.askyesno("Delete all areas", f"Delete all {n} areas?",
+                                     parent=self.root):
+            self._delete(set(range(n)), f"all {n} areas")
+
+    def _delete(self, gone: set[int], what: str):
+        """Delete the areas `gone`; Ctrl+Z brings them back."""
         self.cancel_edit()
-        del self.areas[self.cur]
-        self.cur = min(self.cur, len(self.areas) - 1) if self.areas else None
+        before = copy.deepcopy(self.areas)
+        self.areas = [a for i, a in enumerate(self.areas) if i not in gone]
+        self.cur = min(min(gone), len(self.areas) - 1) if self.areas else None
+        self.undo = (f"deletion of {what}", before, copy.deepcopy(self.areas))
         self._refresh_areas()
         self.schedule_redraw()
+        self.status.set(f"Deleted {what}. Ctrl+Z brings {'it' if len(gone) == 1 else 'them'} back.")
 
     def set_rect(self, x, y, w, h):
         for k, v in zip("xywh", (x, y, w, h)):
@@ -2963,6 +2985,29 @@ class App:
             cursor = "crosshair"
         if self.canvas.cget("cursor") != cursor:
             self.canvas.config(cursor=cursor)
+
+    def _toggle_press(self, e):
+        """Shift or Ctrl+click on the frame: the area under the pointer joins
+        the selection, or leaves it; nothing moves."""
+        self.drag = None
+        if self.frame is None or self.loading:
+            return
+        hit = self._area_at(*self._to_video(e.x, e.y))
+        sel = set(self.area_list.curselection())
+        if hit is None or sel == {hit}:
+            return  # the last selected area stays selected
+        if hit in sel:
+            self.area_list.selection_clear(hit)
+            if self.cur == hit:  # the panel shows another selected area
+                self.cancel_edit()
+                self.cur = min(sel - {hit})
+                self._sync_widgets()
+        else:
+            self.area_list.selection_set(hit)
+            if self.cur is None:
+                self.cur = hit
+                self._sync_widgets()
+        self.schedule_redraw()
 
     def _press(self, e):
         if self.frame is None or self.loading:

@@ -2,6 +2,7 @@
 feature, walking through its behaviour. Needs a display (skipped without
 one) and ffmpeg for the test video."""
 
+import gc
 import json
 from pathlib import Path
 import shutil
@@ -23,14 +24,25 @@ TOL = 1.5 / FPS  # a seek or drag lands on a whole frame near its target
 @pytest.fixture
 def dialogs(monkeypatch):
     """Replace every dialog; tests set the answers and read what was shown."""
-    state = {"errors": [], "save_as": None, "open": None, "discard": False}
+    state = {"errors": [], "save_as": None, "open": None, "discard": False, "yes": True}
     monkeypatch.setattr(bb.messagebox, "showerror", lambda title, msg: state["errors"].append(msg))
     monkeypatch.setattr(bb.messagebox, "showwarning", lambda *a: None)
     monkeypatch.setattr(bb.messagebox, "showinfo", lambda *a: None)
     monkeypatch.setattr(bb.messagebox, "askyesnocancel", lambda *a: state["discard"])
+    monkeypatch.setattr(bb.messagebox, "askyesno", lambda *a, **k: state["yes"])
     monkeypatch.setattr(bb.filedialog, "asksaveasfilename", lambda **k: state["save_as"])
     monkeypatch.setattr(bb.filedialog, "askopenfilename", lambda **k: state["open"])
     return state
+
+
+@pytest.fixture(autouse=True)
+def free_closed_windows_here():
+    """After each test, free its closed windows in the main thread. Python's
+    cycle collector runs in whichever thread allocates, and with no main
+    loop running (as in tests) tkinter cannot free a variable from another
+    thread: a later test's worker thread would report an error."""
+    yield
+    gc.collect()
 
 
 @pytest.fixture(autouse=True)
@@ -833,6 +845,54 @@ def add_areas(app, xs):
     for x in xs:
         app.new_area()
         app.set_rect(x, 10, 10, 10)
+
+
+class Click:
+    """A click on the frame at the video pixel (vx, vy)."""
+    def __init__(self, app, vx, vy):
+        self.x, self.y = app.offx + vx * app.scale, app.offy + vy * app.scale
+
+
+def red_outlines(app):
+    return sum(1 for i in app.canvas.find_withtag("rect")
+               if app.canvas.type(i) == "rectangle"
+               and app.canvas.itemcget(i, "outline") == "#ff3030")
+
+
+def test_shift_click_on_the_frame_adds_and_removes_areas(app):
+    add_areas(app, [10, 40, 70])
+    app.select_area(0)
+    app._toggle_press(Click(app, 75, 15))  # area 3
+    assert app.area_list.curselection() == (0, 2) and app.cur == 0
+    app.draw_areas()
+    assert red_outlines(app) == 2
+    app._toggle_press(Click(app, 15, 15))  # area 1 again: out of the selection
+    assert app.area_list.curselection() == (2,) and app.cur == 2
+    app._toggle_press(Click(app, 300, 300))  # no area there: nothing changes
+    assert app.area_list.curselection() == (2,)
+    assert app.canvas.bind("<Shift-ButtonPress-1>") and app.canvas.bind("<Control-ButtonPress-1>")
+
+
+def test_delete_removes_every_selected_area_and_ctrl_z_brings_them_back(app, dialogs):
+    add_areas(app, [10, 40, 70])
+    app.select_area(0)
+    app._toggle_press(Click(app, 75, 15))
+    app.delete_area()
+    assert [a.x for a in app.areas] == [40] and app.cur == 0
+    app.undo_last()
+    assert [a.x for a in app.areas] == [10, 40, 70]
+
+
+def test_delete_all_asks_first_and_can_be_undone(app, dialogs):
+    add_areas(app, [10, 40, 70])
+    dialogs["yes"] = False
+    app.delete_all()
+    assert len(app.areas) == 3
+    dialogs["yes"] = True
+    app.delete_all()
+    assert app.areas == [] and app.cur is None and app.area_list.size() == 0
+    app.undo_last()
+    assert len(app.areas) == 3
 
 
 def test_merge_nearby_areas_shows_the_count_and_undoes(app, dialogs):

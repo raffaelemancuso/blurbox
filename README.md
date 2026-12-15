@@ -106,6 +106,13 @@ since a shortcut and the file type store absolute paths.
   mouse cursor shows which of these a drag will do. Each area has its own
   effect, strength and time ranges; with no ranges it is on all the time
   (listed as "always").
+- **Selecting and deleting**: Shift+click or Ctrl+click an area on the
+  frame to add it to the selection, or to take it out; in the list,
+  Ctrl+click does the same and Shift+click selects a run of areas. The
+  selected areas are outlined in red; the panel and the resize handles
+  stay on one of them. Delete deletes every selected area; Delete all
+  (also Area → Delete all areas…) asks first, then deletes them all.
+  Ctrl+Z (Area → Undo) brings back the areas of the last deletion or merge.
 - **Merging**: Area → Merge nearby areas… merges every group of areas whose
   rectangles overlap or come within a distance (20 px by default), and
   shows how many areas remain before it does. Area → Merge selected merges
