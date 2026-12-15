@@ -271,22 +271,25 @@ def test_merge_splits_a_track_that_sweeps_the_frame():
 @pytest.fixture
 def fake_api():
     """A local OpenAI-style server: records each request and answers with
-    `reply` as the message content, or as the raw body if `status` != 200."""
+    `reply` as the message content, or as the raw body if `status` != 200;
+    first with each (status, body) in `fail`, if any."""
     import http.server
     import threading
 
     class State:
-        reply, status, requests = "[]", 200, []
+        reply, status, requests, fail = "[]", 200, [], []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             State.requests.append({"path": self.path, "auth": self.headers.get("Authorization"),
                                    "body": body})
-            out = (json.dumps({"choices": [{"message": {"content": State.reply}}]})
-                   if State.status == 200 else State.reply).encode()
-            self.send_response(State.status)
+            status, raw = State.fail.pop(0) if State.fail else (State.status, State.reply)
+            out = (json.dumps({"choices": [{"message": {"content": raw}}]})
+                   if status == 200 else raw).encode()
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Retry-After", "0")  # retries in tests need no wait
             self.send_header("Content-Length", str(len(out)))
             self.end_headers()
             self.wfile.write(out)
@@ -297,7 +300,7 @@ def fake_api():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     State.url = f"http://127.0.0.1:{server.server_address[1]}"
-    State.requests = []
+    State.requests, State.fail = [], []
     yield State
     server.shutdown()
 
@@ -305,10 +308,30 @@ def fake_api():
 def test_ai_settings_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert bb.load_ai_settings() == bb.AI_DEFAULTS
+    assert bb.load_ai_settings() == {**bb.AI_DEFAULTS, "keys": {}}
     bb.save_ai_settings({**bb.AI_DEFAULTS, "model": "m", "key": "k"})
     assert bb.load_ai_settings()["model"] == "m"
     assert bb.ai_settings_path().is_relative_to(tmp_path)
+
+
+def test_ai_settings_keep_each_provider_key_apart(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "key": "sk-o"})
+    bb.save_ai_settings({**bb.load_ai_settings(), "provider": "Mistral", "key": "sk-m"})
+    s = bb.load_ai_settings()
+    assert s["provider"] == "Mistral" and s["key"] == "sk-m"
+    assert s["keys"] == {"OpenAI": "sk-o", "Mistral": "sk-m"}
+
+
+def test_detect_sends_a_key_variable_only_to_its_provider(fake_api, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    s = {**bb.AI_DEFAULTS, "provider": "OpenAI", "url": fake_api.url, "model": "m"}
+    bb.detect(Image.new("RGB", (100, 100)), "faces", s)
+    assert fake_api.requests[-1]["auth"] is None  # not OpenAI's URL: the key stays here
+    monkeypatch.setitem(bb.AI_PROVIDERS, "OpenAI", (fake_api.url, "OPENAI_API_KEY"))
+    bb.detect(Image.new("RGB", (100, 100)), "faces", s)
+    assert fake_api.requests[-1]["auth"] == "Bearer sk-env"
 
 
 def test_detect_sends_an_openai_request(fake_api):
@@ -337,3 +360,33 @@ def test_detect_reports_the_server_error(fake_api):
     fake_api.status, fake_api.reply = 401, '{"error": {"message": "bad key"}}'
     with pytest.raises(RuntimeError, match="bad key"):
         bb.detect(Image.new("RGB", (10, 10)), "p", {**bb.AI_DEFAULTS, "url": fake_api.url})
+
+
+def test_detect_retries_rate_limits_and_server_errors(fake_api):
+    fake_api.fail = [(429, '{"error": {"message": "slow down"}}'), (503, "busy")]
+    fake_api.reply = '[{"box_2d": [0, 0, 500, 500]}]'
+    s = {**bb.AI_DEFAULTS, "url": fake_api.url, "model": "m"}
+    assert bb.detect(Image.new("RGB", (100, 100)), "faces", s) == [(0, 0, 50, 50)]
+    assert len(fake_api.requests) == 3
+
+
+def test_detect_gives_up_after_a_few_retries(fake_api):
+    fake_api.status, fake_api.reply = 503, '{"error": {"message": "overloaded"}}'
+    with pytest.raises(RuntimeError, match="overloaded"):
+        bb.detect(Image.new("RGB", (10, 10)), "p", {**bb.AI_DEFAULTS, "url": fake_api.url})
+    assert len(fake_api.requests) == bb.AI_RETRIES + 1
+
+
+def test_detect_drops_temperature_when_the_model_refuses_it(fake_api):
+    fake_api.fail = [(400, '{"error": {"message": "Unsupported value: temperature does not '
+                           'support 0 with this model. Only the default (1) value is supported."}}')]
+    bb.detect(Image.new("RGB", (10, 10)), "p", {**bb.AI_DEFAULTS, "url": fake_api.url})
+    assert ["temperature" in r["body"] for r in fake_api.requests] == [True, False]
+
+
+def test_parse_boxes_skips_thinking_prose_and_bad_numbers():
+    text = ('<think>A face at [1, 2]? [{"bbox_2d": [0, 0, 999, 999]}]</think>'
+            'Found faces [see below]:\n```json\n'
+            '[{"bbox_2d": [0, 0, 500, 500]}, {"bbox_2d": [NaN, 0, 10, 10]}]\n```\n'
+            'Plates: [{"bbox_2d": [600, 600, 700, 700]}] Again: [{"bbox_2d": [0, 0, 500, 500]}]')
+    assert bb.parse_boxes(text, 100, 100) == [(0, 0, 50, 50), (60, 60, 10, 10)]

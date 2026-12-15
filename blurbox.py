@@ -63,6 +63,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 import urllib.error
 import urllib.parse
@@ -540,6 +541,7 @@ MAX_GROWTH = 4  # split a track whose union passes this many times its mean box 
 MARGIN = 0.1  # grow each area by this share of its size on every side
 AI_IMAGE_PX = 1024  # longest side of the frame sent to the model
 AI_WORKERS = 4  # requests at a time to a cloud provider; a local server gets one
+AI_RETRIES = 3  # tries again after a rate limit (429) or a server error (5xx)
 # Providers with an OpenAI-compatible chat API: name -> (API URL, key variable)
 AI_PROVIDERS = {
     "Ollama (local)": ("http://localhost:11434/v1", ""),
@@ -593,11 +595,15 @@ def ai_settings_path() -> Path:
 
 
 def load_ai_settings() -> dict:
+    """The saved settings: "key" is the saved provider's key, "keys" every
+    provider's, so a key is never sent to another provider."""
     try:
         saved = json.loads(ai_settings_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    return {k: str(saved.get(k, v)) for k, v in AI_DEFAULTS.items()}
+        keys = {str(p): str(k) for p, k in dict(saved.get("keys", {})).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        saved, keys = {}, {}
+    s = {k: str(saved.get(k, v)) for k, v in AI_DEFAULTS.items() if k != "key"}
+    return {**s, "key": keys.get(s["provider"], ""), "keys": keys}
 
 
 def save_ai_settings(s: dict):
@@ -605,8 +611,11 @@ def save_ai_settings(s: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     # Created readable by the user only, since it can hold an API key
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    keys = {**s.get("keys", {}), s["provider"]: s.get("key", "")}
+    data = {k: s.get(k, v) for k, v in AI_DEFAULTS.items() if k != "key"}
+    data["keys"] = {p: k for p, k in keys.items() if k}
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({k: s.get(k, v) for k, v in AI_DEFAULTS.items()}, f, indent=2)
+        json.dump(data, f, indent=2)
     os.chmod(path, 0o600)
 
 
@@ -623,49 +632,69 @@ def detect(img: Image.Image, prompt: str, s: dict, timeout: float = 120) -> list
         {"type": "text", "text": AI_INSTRUCTION.format(
             prompt=prompt.strip(),
             box=AI_BOX_Y_FIRST if "gemini" in s["model"].lower() else AI_BOX_X_FIRST)}]}]}
-    env = AI_PROVIDERS.get(s.get("provider"), ("", ""))[1]  # the provider's usual key variable
-    key = s.get("key") or (os.environ.get(env, "") if env else "")
+    base, env = AI_PROVIDERS.get(s.get("provider"), ("", ""))
+    # The provider's usual key variable, sent only to the provider's own URL
+    own = env and s["url"].rstrip("/") == base
+    key = s.get("key") or (os.environ.get(env, "") if own else "")
     headers = {"Content-Type": "application/json", "User-Agent": "blurbox"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     url = s["url"].rstrip("/") + "/chat/completions"
-    req = urllib.request.Request(url, json.dumps(body).encode(), headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            reply = json.loads(r.read())
-        text = reply["choices"][0]["message"]["content"] or ""
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode(errors="replace")
+    retries = 0
+    while True:
+        req = urllib.request.Request(url, json.dumps(body).encode(), headers)
         try:
-            err = json.loads(raw)
-            err = err[0] if isinstance(err, list) else err  # Gemini wraps it in a list
-            msg = err["error"]["message"] if isinstance(err["error"], dict) else err["error"]
-        except (ValueError, KeyError, TypeError, IndexError):
-            msg = raw[:500] or e.reason
-        raise RuntimeError(f"HTTP {e.code} from {url}: {msg}") from None
-    except OSError as e:  # no connection, refused, timed out
-        raise RuntimeError(f"Cannot reach {url}: {getattr(e, 'reason', e)}") from None
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise RuntimeError(f"Unexpected reply from {url}") from None
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                reply = json.loads(r.read())
+            text = reply["choices"][0]["message"]["content"] or ""
+            break
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode(errors="replace")
+            try:
+                err = json.loads(raw)
+                err = err[0] if isinstance(err, list) else err  # Gemini wraps it in a list
+                msg = err["error"]["message"] if isinstance(err["error"], dict) else err["error"]
+            except (ValueError, KeyError, TypeError, IndexError):
+                msg = raw[:500] or e.reason
+            wait = e.headers.get("Retry-After", "")
+            if (e.code == 429 or e.code >= 500) and retries < AI_RETRIES:
+                time.sleep(min(float(wait), 30) if wait.isdigit() else 2 ** retries)
+                retries += 1
+            elif e.code == 400 and "temperature" in body and "temperature" in str(msg).lower():
+                del body["temperature"]  # reasoning models take only their default
+            else:
+                raise RuntimeError(f"HTTP {e.code} from {url}: {msg}") from None
+        except OSError as e:  # no connection, refused, timed out
+            raise RuntimeError(f"Cannot reach {url}: {getattr(e, 'reason', e)}") from None
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise RuntimeError(f"Unexpected reply from {url}") from None
     return parse_boxes(text, *img.size)
 
 
 def parse_boxes(text: str, width: int, height: int) -> list[Rect]:
-    """The boxes in a model's reply: a JSON list of objects with "box_2d"
+    """The boxes in a model's reply: JSON lists of objects with "box_2d"
     [ymin, xmin, ymax, xmax] or "bbox_2d" [x1, y1, x2, y2], scaled 0-1000,
-    possibly inside prose or a code fence."""
-    try:
-        # Objects as lists of (key, value) pairs, so a key repeated in one
-        # object (a small model listing several boxes) keeps every box
-        items = json.loads(text[text.index("["):text.rindex("]") + 1], object_pairs_hook=list)
-    except ValueError:  # no brackets, or not JSON
-        return []
-    found = [pair for item in items if isinstance(item, list)
-             for pair in item if isinstance(pair, tuple)]
+    anywhere in prose or code fences. What a reasoning model writes inside
+    <think> is left out, and so is a box given twice."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    # Objects as lists of (key, value) pairs, so a key repeated in one
+    # object (a small model listing several boxes) keeps every box
+    decoder = json.JSONDecoder(object_pairs_hook=list)
+    found, i = [], text.find("[")
+    while i >= 0:
+        try:
+            items, end = decoder.raw_decode(text, i)
+        except ValueError:  # prose in brackets, or broken JSON
+            items, end = None, i + 1
+        pairs = [pair for item in items if isinstance(item, list) for pair in item
+                 if isinstance(pair, tuple) and pair[0] in ("box_2d", "bbox_2d")
+                 ] if isinstance(items, list) else []
+        found += pairs
+        i = text.find("[", end if pairs else i + 1)  # no boxes: look inside it
     boxes = []
     for k, b in found:
-        if not (k in ("box_2d", "bbox_2d") and isinstance(b, list) and len(b) == 4
-                and all(isinstance(v, (int, float)) for v in b)):
+        if not (isinstance(b, list) and len(b) == 4
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in b)):
             continue
         if k == "bbox_2d":
             b = [b[1], b[0], b[3], b[2]]
@@ -673,7 +702,7 @@ def parse_boxes(text: str, width: int, height: int) -> list[Rect]:
         x0, x1 = sorted(min(max(v, 0), 1000) for v in (b[1], b[3]))
         x, y = round(x0 * width / 1000), round(y0 * height / 1000)
         w, h = round(x1 * width / 1000) - x, round(y1 * height / 1000) - y
-        if w >= 2 and h >= 2:
+        if w >= 2 and h >= 2 and (x, y, w, h) not in boxes:
             boxes.append((x, y, w, h))
     return boxes
 
@@ -1157,6 +1186,8 @@ class AiWindow(tk.Toplevel):
         self.url = tk.StringVar(value=s["url"])
         self.model = tk.StringVar(value=s["model"])
         self.key = tk.StringVar(value=s["key"])
+        self.keys = dict(s["keys"])  # by provider: the field shows one at a time
+        self.key_of = s["provider"]  # whose key the field shows
         self.mode = tk.StringVar(value=MODES["blur"])
 
         body = tb.Frame(self, padding=14)
@@ -1219,6 +1250,9 @@ class AiWindow(tk.Toplevel):
             self.url.set(url)
         if self.provider.get() == "Ollama (local)":
             self.model.set(AI_DEFAULTS["model"])
+        self.keys[self.key_of] = self.key.get().strip()
+        self.key_of = self.provider.get()
+        self.key.set(self.keys.get(self.key_of, ""))
 
     def _show_where(self):
         self.where.config(text=(
@@ -1229,7 +1263,8 @@ class AiWindow(tk.Toplevel):
     def _find(self):
         prompt = self.prompt.get("1.0", "end").strip()
         s = {"provider": self.provider.get(), "url": self.url.get().strip(),
-             "model": self.model.get().strip(), "key": self.key.get().strip()}
+             "model": self.model.get().strip(), "key": self.key.get().strip(),
+             "keys": self.keys}
         try:
             step = float(self.step.get()) if self.whole.get() else None
             if step is not None and step <= 0:
@@ -1289,6 +1324,7 @@ class App:
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
         self.scan_cancel: threading.Event | None = None  # set while an AI scan runs
+        self.working = False  # a render or an AI scan runs (see _set_busy)
         self.scan_mode = "blur"  # effect of the areas the running scan adds
         self.events: queue.Queue = queue.Queue()
         self.worker = FrameWorker(self.events)
@@ -1637,6 +1673,8 @@ class App:
             self.open_video(path)
 
     def open_video(self, path: str) -> bool:
+        if self._refuse_while_working():
+            return False
         try:
             info = probe(Path(path))
         except Exception as e:
@@ -1729,7 +1767,7 @@ class App:
         return True
 
     def open_project(self, path: str | None = None):
-        if not self._confirm_discard():
+        if self._refuse_while_working() or not self._confirm_discard():
             return
         if path is None:
             path = filedialog.askopenfilename(title="Open project", filetypes=PROJECT_TYPES)
@@ -2387,6 +2425,8 @@ class App:
         return build_render_cmd(self.video, out, build_filter(items, self.info), stream_args), notes
 
     def render(self):
+        if self._refuse_while_working():
+            return
         try:
             self.check_renderable()
         except ValueError as e:
@@ -2437,6 +2477,7 @@ class App:
             self.status.set("Cancelling…")
 
     def _set_busy(self, busy: bool):
+        self.working = busy
         self.render_btn.config(state="disabled" if busy else "normal")
         self.cancel_btn.config(state="normal" if busy else "disabled")
         # Progress and Cancel sit in the status bar only while rendering
@@ -2498,17 +2539,25 @@ class App:
 
     # AI prefill -------------------------------------------------------------
 
+    def _refuse_while_working(self) -> bool:
+        """True, with a note in the status bar, while a render or an AI scan
+        runs: one job at a time, on the video it started on."""
+        busy = self.working or bool(self.proc and self.proc.poll() is None)
+        if busy:
+            self.status.set("Wait for the render or the AI scan to end, or cancel it.")
+        return busy
+
     def find_areas(self):
         if not self.info:
             messagebox.showerror("Find areas", "Open a video first.")
-        elif self.scan_cancel or (self.proc and self.proc.poll() is None):
-            self.status.set("Wait for the render or the scan running to end.")
-        else:
+        elif not self._refuse_while_working():
             AiWindow(self)
 
     def start_scan(self, prompt: str, s: dict, step: float | None, mode: str):
         """Ask the model about the frame shown (step None) or one frame every
         `step` s; the areas are added when every answer is in."""
+        if self._refuse_while_working():
+            return
         if step is None:
             times = [self.shown_time if self.shown_time is not None else self.pos.get()]
         else:

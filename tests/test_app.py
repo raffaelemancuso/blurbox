@@ -46,7 +46,9 @@ def tk_root():
 @pytest.fixture
 def app(media, dialogs, tk_root):
     window = tk.Toplevel(tk_root)  # the app treats it as its root window
-    window.geometry("1100x850")
+    # Far off-screen: a window that keeps drawing on a hidden desktop gets
+    # killed by some security software, and none should show on a real one
+    window.geometry("1100x850+-20000+-20000")
     a = bb.App(window, str(media["mp4"]))
     wait_frame(a)
     yield a
@@ -575,3 +577,54 @@ def test_ai_window_fills_prompt_and_url(app, monkeypatch, tmp_path):
     w._provider_chosen()
     assert w.url.get() == "http://my-server:8000/v1"  # left for the user to type
     w.destroy()
+
+
+def test_ai_window_swaps_the_key_with_the_provider(app, monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "key": "sk-o"})
+    w = bb.AiWindow(app)
+    assert w.key.get() == "sk-o"
+    for provider, key in (("Mistral", ""), ("OpenAI", "sk-o"), ("Mistral", "sk-m")):
+        if provider == "OpenAI":
+            w.key.set("sk-m")  # typed for Mistral, kept for it
+        w.provider.set(provider)
+        w._provider_chosen()
+        assert w.key.get() == key
+    w.destroy()
+
+
+def test_scan_blocks_render_and_opening_another_video(app, dialogs, media, monkeypatch, tmp_path):
+    def slow(img, p, s):
+        time.sleep(0.5)
+        return [(10, 10, 40, 40)]
+    monkeypatch.setattr(bb, "detect", slow)
+    monkeypatch.setattr(bb.messagebox, "askokcancel", lambda *a: True)
+    monkeypatch.setattr(bb.messagebox, "askyesno", lambda *a: True)  # quit stops a job left running
+    app.new_area()
+    app.set_rect(10, 10, 50, 50)
+    app.start_scan("faces", dict(bb.AI_DEFAULTS), 1.0, "blur")
+    dialogs["save_as"] = str(tmp_path / "out.mp4")
+    app.render()
+    assert "Rendering" not in app.status.get()  # no render while the scan runs
+    assert app.open_video(str(media["mkv"])) is False
+    app.open_project(str(tmp_path / "missing.json"))
+    assert app.video == media["mp4"]
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    assert all(a.clipped(app.info.width, app.info.height) for a in app.areas)
+
+
+def test_render_blocks_a_scan(app, monkeypatch):
+    import subprocess
+    import sys
+    monkeypatch.setattr(bb.messagebox, "askyesno", lambda *a: True)  # quit stops a job left running
+    app.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    try:
+        app.start_scan("faces", dict(bb.AI_DEFAULTS), 1.0, "blur")
+        assert app.scan_cancel is None
+    finally:
+        app.proc.kill()
+        app.proc.wait()
+        app.proc = None

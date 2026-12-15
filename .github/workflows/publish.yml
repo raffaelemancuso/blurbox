@@ -10,6 +10,10 @@ on:
   push:
     tags: ["v*"]
 
+# Read-only token, except where a job asks for more
+permissions:
+  contents: read
+
 jobs:
   tests:
     uses: ./.github/workflows/tests.yml
@@ -21,6 +25,7 @@ jobs:
       name: pypi
       url: https://pypi.org/project/blurbox/
     permissions:
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
@@ -51,7 +56,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           python-version: "3.13"
-      - run: uv run --with pyinstaller python tools/build_binary.py
+      # PyInstaller pinned: a release is built with the version it was tested with
+      - run: uv run --with pyinstaller==6.22.3 python tools/build_binary.py
       - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.os }}
