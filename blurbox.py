@@ -900,7 +900,7 @@ AI_MAX_WORKERS = 16
 AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
                "model": "qwen3-vl:4b-instruct", "key": "",
                # Where Find areas starts; prompt "" stands for look_for's preset
-               "look_for": "Faces", "prompt": "", "frames": "video", "step": "1",
+               "look_for": "Faces", "prompt": "", "frames": "video", "step": "0.5",
                "effect": "blur", "workers": str(AI_WORKERS)}
 
 
@@ -3588,7 +3588,7 @@ def cli(argv: list[str]) -> int:
         when = p.add_mutually_exclusive_group()
         when.add_argument("--every", type=float, metavar="S",
                           help="ask about one frame every S seconds "
-                               "(default: as in AI > Settings, at first 1)")
+                               "(default: as in AI > Settings, at first 0.5)")
         when.add_argument("--at", metavar="TIME",
                           help="ask about the frame at TIME only (s or m:ss); its areas stay on")
         p.add_argument("--effect", choices=list(MODES),

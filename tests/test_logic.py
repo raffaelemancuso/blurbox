@@ -373,7 +373,7 @@ def test_ai_settings_hold_the_defaults_of_a_scan(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     s = bb.load_ai_settings()
     assert ([s[k] for k in ("look_for", "prompt", "frames", "step", "effect", "workers")]
-            == ["Faces", "", "video", "1", "blur", "4"])
+            == ["Faces", "", "video", "0.5", "blur", "4"])
     bb.save_ai_settings({**s, "look_for": "Number plates", "frames": "frame", "step": "2.5",
                          "effect": "black", "workers": "2"})
     s = bb.load_ai_settings()

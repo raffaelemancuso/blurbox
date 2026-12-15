@@ -184,7 +184,7 @@ what to hide, and adds an area for each thing it finds:
   screens and documents. The choice fills in the prompt, which can be
   edited to ask for anything else, e.g. "the logo on the T-shirt".
 - **Frames**: the frame on screen, or the whole video at one frame every
-  N seconds (1 s by default). An object seen in consecutive frames becomes
+  N seconds (0.5 s by default). An object seen in consecutive frames becomes
   one area, on from half a step before it is first seen to half a step after
   it is last seen; a single frame where the model misses it does not split
   the area. One that moves a lot is split into several areas. With
@@ -257,7 +257,7 @@ value from AI → Settings in the window:
 
 - `--look-for faces|personal-data|number-plates|screens`, or `--prompt "..."`
   in your own words; at first, faces.
-- `--every S` (one frame every S seconds; at first 1) or `--at TIME` (that
+- `--every S` (one frame every S seconds; at first 0.5) or `--at TIME` (that
   frame only, as `75.5` or `1:15.5`; its areas stay on all the time).
 - `--effect blur|pixelate|black`; at first, blur.
 - `--provider ollama|lmstudio|gemini|openai|anthropic|openrouter|mistral|groq|other`,

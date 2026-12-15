@@ -719,7 +719,7 @@ def test_find_areas_asks_the_saved_model_and_changes_no_setting(app, monkeypatch
     w._find()
     prompt, s, step, mode = seen[0]
     assert "plate" in prompt.lower()
-    assert (s["model"], s["key"], step, mode) == ("gpt-x", "sk-o", 1.0, "black")
+    assert (s["model"], s["key"], step, mode) == ("gpt-x", "sk-o", 0.5, "black")
     assert bb.ai_settings_path().read_bytes() == before
 
 
