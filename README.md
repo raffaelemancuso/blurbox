@@ -115,9 +115,15 @@ since a shortcut and the file type store absolute paths.
   default, merges only areas whose time ranges overlap or touch (an area
   always on is on with every other). Untick it to merge by space alone:
   areas on at different times then merge too, so a merged area can cover
-  much more of the frame than its pieces did, for longer. Merge selected
-  merges whatever you selected. Ctrl+Z undoes the last merge, as long as
-  the areas have not changed since.
+  much more of the frame than its pieces did, for longer. "Keep merged
+  areas small", also ticked by default, merges a group only if its
+  rectangle is at most 4 times what its pieces cover at every moment it is
+  on, so faces spread over the frame or over time never become one large
+  rectangle: on a 23 s clip with 227 faces found by AI, 20 px leaves 134
+  areas, the largest under 1% of the frame, where without it 27 were left
+  and the largest covered a fifth of the frame. Both switches are
+  remembered. Merge selected merges whatever you selected. Ctrl+Z undoes
+  the last merge, as long as the areas have not changed since.
 - **Whole frame**: tick it to make the selected area cover the entire
   picture (e.g. blur everything from 0:12 to 0:15); untick it to get its
   rectangle back.

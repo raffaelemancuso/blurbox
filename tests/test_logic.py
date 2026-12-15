@@ -640,9 +640,25 @@ def test_nearby_groups_join_areas_within_the_distance():
 def test_nearby_groups_grow_with_the_rectangle_around_them():
     """The third area is far from each of the first two, but near the
     rectangle that covers both once they are merged."""
-    a, b, c = Area(100, 100, 10, 10), Area(125, 125, 10, 10), Area(80, 140, 5, 5)
+    a, b, c = Area(100, 100, 20, 20), Area(125, 125, 20, 20), Area(85, 150, 15, 15)
     assert bb.nearby_groups([a, c], 20) == [] and bb.nearby_groups([b, c], 20) == []
     assert bb.nearby_groups([a, b, c], 20) == [[0, 1, 2]]
+
+
+def test_nearby_groups_never_make_a_rectangle_much_larger_than_their_pieces():
+    bar, post = Area(0, 0, 100, 5), Area(0, 10, 5, 100)  # 5 px apart, at a right angle
+    assert bb.nearby_groups([bar, post], 20) == []  # the rectangle around them: 11 times
+    assert bb.nearby_groups([bar, Area(0, 10, 100, 5)], 20) == [[0, 1]]  # 3 times
+
+
+def test_the_limit_holds_at_every_moment_a_merged_area_is_on():
+    small = Area(0, 0, 10, 10, ranges=[(0.0, 1.0)])
+    big = Area(15, 0, 30, 30, ranges=[(0.5, 3.0)])
+    # Together they cover most of the rectangle, but from 0 to 0.5 s only the
+    # small one is on, under a rectangle 13 times its size
+    assert bb.nearby_groups([small, big], 20) == []
+    assert bb.nearby_groups([Area(0, 0, 10, 10), big], 20) == []  # always on: alone before 0.5
+    assert bb.nearby_groups([small, big], 20, max_growth=None) == [[0, 1]]
 
 
 def test_nearby_groups_can_require_the_areas_to_be_on_together():

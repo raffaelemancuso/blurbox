@@ -6,6 +6,7 @@ What changed in each version. On a release, the version's section becomes the no
 
 **New**
 - A button and the Home key go back to the start of the video
+- Merge nearby areas keeps merged areas small, a switch on by default: a group merges only if its rectangle is at most 4 times what its pieces cover at every moment it is on, so faces spread over the frame or over time no longer become one rectangle over much of the picture. Its switches are remembered
 
 ## 0.5.0 (2026-12-15)
 

@@ -302,17 +302,55 @@ def merge_areas(areas: list[Area]) -> Area:
                 join_ranges(*(a.ranges for a in areas)), any(a.full for a in areas))
 
 
-def nearby_groups(areas: list[Area], dist: int, same_time: bool = False) -> list[list[int]]:
+MERGE_GROWTH = 4  # a merged rectangle: at most this many times what its pieces cover
+CELL = 4  # px: the grid on which nearby_groups measures what areas cover
+
+
+def _cells(a: Area, cols: int) -> int:
+    """The cells of a CELL px grid `cols` wide that `a` touches, as the bits
+    of an int: OR joins two such sets, bit_count measures one."""
+    c0, c1 = max(a.x, 0) // CELL, -(-(a.x + a.w) // CELL)
+    row = ((1 << (c1 - c0)) - 1) << c0
+    return sum(row << (r * cols) for r in range(max(a.y, 0) // CELL, -(-(a.y + a.h) // CELL)))
+
+
+def _growth(members: list[int], areas: list[Area], cells: dict, rect: int) -> float:
+    """How many times `rect` is larger than what the areas `members` on at
+    one moment cover, at the moment where it is largest."""
+    always = [i for i in members if not areas[i].ranges]
+    cuts = sorted({v for i in members for r in areas[i].ranges for v in r})
+    moments = [(s + e) / 2 for s, e in zip(cuts, cuts[1:])]
+    sets = [always] if always else []  # outside every range: only those always on
+    sets += [always + [i for i in members if any(s <= t < e for s, e in areas[i].ranges)]
+             for t in moments]
+    worst = 0.0
+    for on in sets:
+        if on:
+            covered = 0
+            for i in on:
+                covered |= cells[i]
+            worst = max(worst, rect / (covered.bit_count() * CELL * CELL))
+    return worst
+
+
+def nearby_groups(areas: list[Area], dist: int, same_time: bool = False,
+                  max_growth: float | None = MERGE_GROWTH) -> list[list[int]]:
     """The indices of the areas to merge, in groups of two or more: areas
     whose rectangles overlap or come within `dist` px of each other, and
     those near the rectangle around a group. Whole-frame and undrawn areas
     are left out. With `same_time`, only areas on at the same time merge:
     their time ranges overlap or touch (one always on is on with any other);
-    without it, areas far apart in time merge too."""
+    without it, areas far apart in time merge too. Two groups merge only if,
+    at every moment the merged area would be on, its rectangle is at most
+    `max_growth` times what their pieces on then cover (None: any size), so
+    small areas spread over the frame and over time do not become one large
+    rectangle."""
     groups = [[i] for i, a in enumerate(areas) if not a.full and a.w > 0 and a.h > 0]
     boxes = [(areas[g[0]].x, areas[g[0]].y, areas[g[0]].x + areas[g[0]].w,
               areas[g[0]].y + areas[g[0]].h) for g in groups]
     ranges = [areas[g[0]].ranges for g in groups]
+    cols = max((a.x + a.w for a in areas), default=0) // CELL + 1
+    cells = {g[0]: _cells(areas[g[0]], cols) for g in groups} if max_growth is not None else {}
 
     def near(i, j):
         a, b = boxes[i], boxes[j]
@@ -320,8 +358,12 @@ def nearby_groups(areas: list[Area], dist: int, same_time: bool = False) -> list
                 or max(a[1], b[1]) - min(a[3], b[3]) > dist):
             return False
         ra, rb = ranges[i], ranges[j]
-        return (not same_time or not ra or not rb
-                or any(s1 <= e2 and s2 <= e1 for s1, e1 in ra for s2, e2 in rb))
+        if not (not same_time or not ra or not rb
+                or any(s1 <= e2 and s2 <= e1 for s1, e1 in ra for s2, e2 in rb)):
+            return False
+        rect = (max(a[2], b[2]) - min(a[0], b[0])) * (max(a[3], b[3]) - min(a[1], b[1]))
+        return max_growth is None or _growth(groups[i] + groups[j], areas, cells,
+                                             rect) <= max_growth
 
     grown = True
     while grown:  # a merged rectangle may reach groups already passed
@@ -886,7 +928,8 @@ def ai_settings_path() -> Path:
     return config_dir() / "ai.json"
 
 
-SETTINGS_DEFAULTS = {"gpu": False, "numbers": True}
+SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "merge_same_time": True,
+                     "merge_limit": True}
 
 
 def settings_path() -> Path:
@@ -1531,7 +1574,9 @@ class MergeWindow(tk.Toplevel):
         self.title("Merge nearby areas")
         self.transient(app.root)
         self.dist = tk.StringVar(value="20")
-        self.same_time = tk.BooleanVar(value=True)
+        s = load_settings()
+        self.same_time = tk.BooleanVar(value=s["merge_same_time"])
+        self.limit = tk.BooleanVar(value=s["merge_limit"])
         body = tb.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
         line = tb.Frame(body)
@@ -1542,11 +1587,17 @@ class MergeWindow(tk.Toplevel):
         tb.Label(line, text="px of each other").pack(side="left")
         tb.Checkbutton(body, text="Only areas on at the same time", variable=self.same_time,
                        bootstyle="round-toggle").pack(anchor="w", pady=(10, 0))
+        tb.Checkbutton(body, text=f"Keep merged areas small (at most {MERGE_GROWTH}×)",
+                       variable=self.limit, bootstyle="round-toggle").pack(anchor="w",
+                                                                           pady=(6, 0))
         self.count = tb.Label(body, bootstyle="secondary", wraplength=380, justify="left")
         self.count.pack(anchor="w", pady=(10, 0))
         tb.Label(body, wraplength=380, justify="left", bootstyle="secondary",
                  text="A merged area covers the rectangle around its pieces, during all their "
-                      "time ranges, with the first one's effect. Ctrl+Z undoes the merge."
+                      "time ranges, with the first one's effect. Kept small, it is at most "
+                      f"{MERGE_GROWTH} times what its pieces cover at any moment it is on, so "
+                      "faces spread over the frame do not become one large rectangle. Ctrl+Z "
+                      "undoes the merge."
                  ).pack(anchor="w", pady=(6, 0))
         buttons = tb.Frame(body)
         buttons.pack(anchor="e", pady=(12, 0))
@@ -1555,8 +1606,11 @@ class MergeWindow(tk.Toplevel):
         self.ok = tb.Button(buttons, text="Merge", bootstyle="primary", command=self._merge)
         self.ok.pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda e: self.destroy())
-        for var in (self.dist, self.same_time):
+        for var in (self.dist, self.same_time, self.limit):
             var.trace_add("write", lambda *_: self._count())
+        for name, var in (("merge_same_time", self.same_time), ("merge_limit", self.limit)):
+            var.trace_add("write", lambda *_, n=name, v=var: save_settings(
+                {**load_settings(), n: v.get()}))
         self._count()
 
     def _groups(self) -> list[list[int]] | None:
@@ -1564,7 +1618,8 @@ class MergeWindow(tk.Toplevel):
             dist = int(self.dist.get())
         except ValueError:
             return None
-        return (nearby_groups(self.app.areas, dist, self.same_time.get())
+        return (nearby_groups(self.app.areas, dist, self.same_time.get(),
+                              MERGE_GROWTH if self.limit.get() else None)
                 if dist >= 0 else None)
 
     def _count(self):
