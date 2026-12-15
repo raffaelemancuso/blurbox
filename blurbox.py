@@ -42,8 +42,10 @@ Ctrl+S saves, Ctrl+O opens. The video is looked up relative to the project
 file first, then by its absolute path.
 """
 
+import base64
 import copy
 import functools
+import io
 import json
 import math
 import os
@@ -56,6 +58,8 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+import urllib.error
+import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -526,21 +530,130 @@ Rect = tuple[int, int, int, int]  # x, y, w, h in video pixels
 LINK_IOU = 0.3  # a box this close to a track's last box continues the track
 MAX_GROWTH = 4  # split a track whose union passes this many times its mean box area
 MARGIN = 0.1  # grow each area by this share of its size on every side
+AI_IMAGE_PX = 1024  # longest side of the frame sent to the model
+# Providers with an OpenAI-compatible chat API: name -> (API URL, key variable)
+AI_PROVIDERS = {
+    "Ollama (local)": ("http://localhost:11434/v1", ""),
+    "LM Studio (local)": ("http://localhost:1234/v1", ""),
+    "Google Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+    "OpenAI": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+    "Anthropic Claude": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+    "OpenRouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    "Mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+    "Groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    # Any other server with the same API (vLLM, llama.cpp, DeepSeek...): type its URL
+    "Other (OpenAI-compatible)": ("", ""),
+}
+AI_PRESETS = {
+    "Faces": "Every human face, also in profile, partly hidden or small in the background.",
+    "Personal data (text)": (
+        "Every piece of readable text that is personal data: names, postal addresses, phone "
+        "numbers, e-mail addresses, ID, card or account numbers, dates of birth, signatures."),
+    "Number plates": "Every vehicle number plate, on cars, motorbikes, lorries and buses.",
+    "Screens and documents": (
+        "Every screen showing something (monitor, laptop, phone, tablet) and every paper "
+        "document, letter or ID card."),
+}
+AI_INSTRUCTION = (
+    "Find these in the image: {prompt}\n"
+    "Answer with only a JSON list, one item per object found: "
+    '[{{"label": "<what it is>", {box}}}], with the coordinates scaled from 0 to 1000 '
+    "relative to the image size. If there is none, answer [].")
+# The key names the order: Gemini is trained on y-first box_2d, Qwen-VL on
+# x-first bbox_2d, and asked for the other order a model may still use its own
+AI_BOX_Y_FIRST = '"box_2d": [ymin, xmin, ymax, xmax]'
+AI_BOX_X_FIRST = '"bbox_2d": [x1, y1, x2, y2]'
+AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
+               "model": "qwen3-vl:4b-instruct", "key": ""}
+
+
+def ai_settings_path() -> Path:
+    """Where the AI settings (provider, URL, model, key) are kept: per user,
+    never in a project, which people share along with the video."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home())
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "blurbox" / "ai.json"
+
+
+def load_ai_settings() -> dict:
+    try:
+        saved = json.loads(ai_settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {k: str(saved.get(k, v)) for k, v in AI_DEFAULTS.items()}
+
+
+def save_ai_settings(s: dict):
+    path = ai_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Created readable by the user only, since it can hold an API key
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({k: s.get(k, v) for k, v in AI_DEFAULTS.items()}, f, indent=2)
+    os.chmod(path, 0o600)
+
+
+def detect(img: Image.Image, prompt: str, s: dict, timeout: float = 120) -> list["Rect"]:
+    """Ask the model in the settings `s` for the boxes of what `prompt`
+    describes in `img`, through an OpenAI-compatible chat API."""
+    small = img.convert("RGB")
+    small.thumbnail((AI_IMAGE_PX, AI_IMAGE_PX))
+    buf = io.BytesIO()
+    small.save(buf, "JPEG", quality=90)
+    image_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    body = {"model": s["model"], "temperature": 0, "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": image_url}},
+        {"type": "text", "text": AI_INSTRUCTION.format(
+            prompt=prompt.strip(),
+            box=AI_BOX_Y_FIRST if "gemini" in s["model"].lower() else AI_BOX_X_FIRST)}]}]}
+    env = AI_PROVIDERS.get(s.get("provider"), ("", ""))[1]  # the provider's usual key variable
+    key = s.get("key") or (os.environ.get(env, "") if env else "")
+    headers = {"Content-Type": "application/json", "User-Agent": "blurbox"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    url = s["url"].rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(url, json.dumps(body).encode(), headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            reply = json.loads(r.read())
+        text = reply["choices"][0]["message"]["content"] or ""
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode(errors="replace")
+        try:
+            err = json.loads(raw)
+            err = err[0] if isinstance(err, list) else err  # Gemini wraps it in a list
+            msg = err["error"]["message"] if isinstance(err["error"], dict) else err["error"]
+        except (ValueError, KeyError, TypeError, IndexError):
+            msg = raw[:500] or e.reason
+        raise RuntimeError(f"HTTP {e.code} from {url}: {msg}") from None
+    except OSError as e:  # no connection, refused, timed out
+        raise RuntimeError(f"Cannot reach {url}: {getattr(e, 'reason', e)}") from None
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise RuntimeError(f"Unexpected reply from {url}") from None
+    return parse_boxes(text, *img.size)
 
 
 def parse_boxes(text: str, width: int, height: int) -> list[Rect]:
-    """The boxes in a model's reply: a JSON list of {"box_2d": [ymin, xmin,
-    ymax, xmax]} scaled 0-1000, possibly inside prose or a code fence."""
+    """The boxes in a model's reply: a JSON list of objects with "box_2d"
+    [ymin, xmin, ymax, xmax] or "bbox_2d" [x1, y1, x2, y2], scaled 0-1000,
+    possibly inside prose or a code fence."""
     try:
-        items = json.loads(text[text.index("["):text.rindex("]") + 1])
+        # Objects as lists of (key, value) pairs, so a key repeated in one
+        # object (a small model listing several boxes) keeps every box
+        items = json.loads(text[text.index("["):text.rindex("]") + 1], object_pairs_hook=list)
     except ValueError:  # no brackets, or not JSON
         return []
+    found = [pair for item in items if isinstance(item, list)
+             for pair in item if isinstance(pair, tuple)]
     boxes = []
-    for item in items if isinstance(items, list) else []:
-        b = item.get("box_2d") if isinstance(item, dict) else None
-        if not (isinstance(b, list) and len(b) == 4
+    for k, b in found:
+        if not (k in ("box_2d", "bbox_2d") and isinstance(b, list) and len(b) == 4
                 and all(isinstance(v, (int, float)) for v in b)):
             continue
+        if k == "bbox_2d":
+            b = [b[1], b[0], b[3], b[2]]
         y0, y1 = sorted(min(max(v, 0), 1000) for v in (b[0], b[2]))
         x0, x1 = sorted(min(max(v, 0), 1000) for v in (b[1], b[3]))
         x, y = round(x0 * width / 1000), round(y0 * height / 1000)

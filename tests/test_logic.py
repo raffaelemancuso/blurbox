@@ -2,10 +2,12 @@
 shell text of commands. No ffmpeg run is needed (the encoder list is
 replaced where it matters)."""
 
+import json
 import shlex
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 import blurbox as bb
 from blurbox import Area, VideoInfo
@@ -232,6 +234,12 @@ def test_parse_boxes_reads_json_in_any_wrapping():
     assert bb.parse_boxes("No faces here.", 1000, 500) == []
 
 
+def test_parse_boxes_reads_x_first_bbox_2d_and_repeated_keys():
+    # Qwen-VL's native order, and a small model's three boxes in one object
+    reply = '[{"label": "face", "bbox_2d": [200, 100, 400, 300], "bbox_2d": [0, 0, 100, 100]}]'
+    assert bb.parse_boxes(reply, 1000, 500) == [(200, 50, 200, 100), (0, 0, 100, 50)]
+
+
 def test_parse_boxes_orders_clamps_and_drops():
     reply = '[{"box_2d": [400, 300, 100, -50]}, {"box_2d": [10, 10, 10, 900]}, {"label": "x"}]'
     assert bb.parse_boxes(reply, 1000, 1000) == [(0, 100, 300, 300)]
@@ -258,3 +266,74 @@ def test_merge_splits_a_track_that_sweeps_the_frame():
     walk = [(float(t), [(t * 20, 0, 40, 40)]) for t in range(10)]  # overlaps step to step
     areas = bb.merge_detections(walk, 1.0, 10.0, 640, 360)
     assert len(areas) > 1 and all(w < 240 for (_, _, w, _), _ in areas)
+
+
+@pytest.fixture
+def fake_api():
+    """A local OpenAI-style server: records each request and answers with
+    `reply` as the message content, or as the raw body if `status` != 200."""
+    import http.server
+    import threading
+
+    class State:
+        reply, status, requests = "[]", 200, []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            State.requests.append({"path": self.path, "auth": self.headers.get("Authorization"),
+                                   "body": body})
+            out = (json.dumps({"choices": [{"message": {"content": State.reply}}]})
+                   if State.status == 200 else State.reply).encode()
+            self.send_response(State.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    State.url = f"http://127.0.0.1:{server.server_address[1]}"
+    State.requests = []
+    yield State
+    server.shutdown()
+
+
+def test_ai_settings_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert bb.load_ai_settings() == bb.AI_DEFAULTS
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "model": "m", "key": "k"})
+    assert bb.load_ai_settings()["model"] == "m"
+    assert bb.ai_settings_path().is_relative_to(tmp_path)
+
+
+def test_detect_sends_an_openai_request(fake_api):
+    fake_api.reply = '[{"label": "face", "box_2d": [0, 0, 500, 500]}]'
+    img = Image.new("RGB", (2000, 1000))
+    s = {**bb.AI_DEFAULTS, "url": fake_api.url, "model": "m", "key": "sk-1"}
+    assert bb.detect(img, "find faces", s) == [(0, 0, 1000, 500)]
+    req = fake_api.requests[0]
+    assert req["path"] == "/chat/completions" and req["auth"] == "Bearer sk-1"
+    assert req["body"]["model"] == "m"
+    content = req["body"]["messages"][0]["content"]
+    assert any(c.get("image_url", {}).get("url", "").startswith("data:image/jpeg;base64,")
+               for c in content)
+    assert "find faces" in json.dumps(content)
+    assert "bbox_2d" in json.dumps(content)  # x first, as most models are trained
+
+
+def test_detect_asks_gemini_for_its_native_y_first_boxes(fake_api):
+    bb.detect(Image.new("RGB", (10, 10)), "p",
+              {**bb.AI_DEFAULTS, "url": fake_api.url, "model": "google/gemini-3-flash"})
+    text = json.dumps(fake_api.requests[0]["body"]["messages"])
+    assert "box_2d" in text and "ymin" in text and "bbox_2d" not in text
+
+
+def test_detect_reports_the_server_error(fake_api):
+    fake_api.status, fake_api.reply = 401, '{"error": {"message": "bad key"}}'
+    with pytest.raises(RuntimeError, match="bad key"):
+        bb.detect(Image.new("RGB", (10, 10)), "p", {**bb.AI_DEFAULTS, "url": fake_api.url})
