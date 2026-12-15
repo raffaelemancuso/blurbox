@@ -29,7 +29,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        # Pinned: ffmpeg 9.1 averages colours differently when it pixelates, so
+        # the render's mosaic no longer matches the preview's exactly (the area
+        # is still covered); unpin once pixelate matches with 9.1 too
+        run: choco install ffmpeg --version 9.0.2 -y --no-progress
       - name: Tests (Linux, on the virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run -a uv run pytest
