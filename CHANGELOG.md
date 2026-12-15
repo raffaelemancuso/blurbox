@@ -5,6 +5,7 @@ What changed in each version. On a release, the version's section becomes the no
 ## Unreleased
 
 **New**
+- The toolbar no longer has the ffmpeg button: Tools → ffmpeg… shows the command
 - Each time range of an area has its own position: click a range to go to it, then move or resize the area, and only that range changes. Time ranges now come before the position and effect in the sidebar. Duplicate moves every position and key of the copy
 - While Find areas runs, the boxes of the frames answered so far show on the frame, with the effect chosen and a cyan outline, so you can look at them before the scan ends; its areas take their place at the end
 - A "?" beside Follow moving objects, Moving areas and Follow them at every frame, in AI → Settings and in Find areas, explains each switch on hover

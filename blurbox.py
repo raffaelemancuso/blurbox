@@ -2600,13 +2600,11 @@ class App:
                              "times faster, but at the same Quality the file comes out bigger. "
                              "Without a graphics card that can, the CPU encodes")
         tb.Separator(top, orient="vertical").pack(side="right", fill="y", padx=8, pady=4)
-        for icon, command, tip in [("terminal", self.show_ffmpeg,
-                                    "Show the ffmpeg command Render will run, ready to copy, "
-                                    "and which ffmpeg and encoders are used"),
-                                   ("moon-stars", self._toggle_theme, "Dark theme on/off")]:
-            b = tb.Button(top, icon=icon, icon_only=True, bootstyle="ghost", command=command)
-            b.pack(side="right", padx=(2, 0))
-            tb.ToolTip(b, text=tip)
+        # The ffmpeg command is in Tools → ffmpeg…
+        b = tb.Button(top, icon="moon-stars", icon_only=True, bootstyle="ghost",
+                      command=self._toggle_theme)
+        b.pack(side="right", padx=(2, 0))
+        tb.ToolTip(b, text="Dark theme on/off")
         tb.Separator(r).pack(fill="x")
 
         # Status bar, packed before the body so a small window shrinks the body
