@@ -272,3 +272,15 @@ def test_render_with_a_graph_longer_than_one_command_line(media, tmp_path):
     rc, msg = bb.run_ffmpeg(cmd, info.duration, lambda pct: None)
     assert rc == 0, msg
     assert bb.probe(out).duration == pytest.approx(info.duration, abs=0.1)
+
+
+# GPU encoders ---------------------------------------------------------------
+
+def test_an_encoder_works_only_if_it_keeps_the_bit_depth():
+    """GPU encoders are listed whether or not their GPU is there, and ffmpeg
+    feeds an encoder that lacks a pixel format a lesser one without a word:
+    10-bit video, HDR included, would come out in 8 bits."""
+    assert bb.encoder_works("libx264", "yuv420p10le")
+    assert not bb.encoder_works("mjpeg", "yuv420p10le")  # 8-bit only
+    assert bb.encoder_works("libx264", "")  # format unknown: 8-bit 4:2:0
+    assert not bb.encoder_works("no_such_encoder", "yuv420p")

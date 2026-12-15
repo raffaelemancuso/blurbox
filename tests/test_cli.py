@@ -145,6 +145,15 @@ def test_render_a_project(video, monkeypatch, capsys):
     assert "Rendering: 100%" in err and str(out) in err
 
 
+def test_render_on_the_gpu(video, monkeypatch):
+    cmds = []
+    monkeypatch.setattr(bb, "gpu_encoder", lambda family, pix: "h264_nvenc")
+    monkeypatch.setattr(bb, "run_ffmpeg", lambda cmd, *a, **k: cmds.append(cmd) or (1, "no"))
+    assert run("find", video) == 0
+    assert run("render", video.parent / "clip.blurbox", "--gpu") == 1
+    assert cmds[0][cmds[0].index("-c:v") + 1] == "h264_nvenc"
+
+
 def test_render_a_video_in_one_go(video, asked):
     out = video.parent / "out.mkv"
     assert run("render", video, "--look-for", "number-plates", "-o", out) == 0

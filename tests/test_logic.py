@@ -155,6 +155,39 @@ def test_build_filter_chains_areas_and_keeps_pixel_format():
 
 # Stream plan ----------------------------------------------------------------
 
+def test_gpu_encoder_takes_the_first_that_works(encoders, monkeypatch):
+    encoders(bb.available_encoders() | {"hevc_nvenc", "hevc_qsv", "h264_qsv"})
+    works = {"hevc_qsv", "h264_qsv"}
+    monkeypatch.setattr(bb, "encoder_works", lambda enc, pix: enc in works)
+    assert bb.gpu_encoder("hevc", "yuv420p10le") == "hevc_qsv"  # nvenc listed, but no GPU
+    assert bb.gpu_encoder("av1", "yuv420p") is None
+    assert bb.gpu_encoder("vp9", "yuv420p") is None
+
+
+@pytest.mark.parametrize("enc, quality", [
+    ("hevc_nvenc", ["-preset", "p5", "-rc", "vbr", "-cq", "30", "-b:v", "0"]),
+    ("hevc_qsv", ["-global_quality", "30"]),
+])
+def test_gpu_encoding_maps_the_quality(encoders, monkeypatch, enc, quality):
+    monkeypatch.setattr(bb, "gpu_encoder", lambda family, pix: enc)
+    args, notes = bb.plan_streams(info(codec="hevc"), Path("o.mp4"), 30, gpu=True)
+    i = args.index("-c:v")
+    assert args[i + 1] == enc and args[i + 2:i + 2 + len(quality)] == quality
+    assert "-crf" not in args and value_after(args, "-tag:v") == "hvc1" and notes == []
+
+
+def test_gpu_quality_stays_in_the_encoders_range(encoders, monkeypatch):
+    monkeypatch.setattr(bb, "gpu_encoder", lambda family, pix: "av1_nvenc")
+    args, _ = bb.plan_streams(info(codec="av1"), Path("o.mp4"), 63, gpu=True)
+    assert value_after(args, "-cq") == "51"
+
+
+def test_without_a_gpu_encoder_the_cpu_encodes_and_says_so(encoders, monkeypatch):
+    monkeypatch.setattr(bb, "gpu_encoder", lambda family, pix: None)
+    args, notes = bb.plan_streams(info(codec="hevc"), Path("o.mp4"), 18, gpu=True)
+    assert value_after(args, "-c:v") == "libx265"
+    assert any("GPU" in n for n in notes)
+
 @pytest.mark.parametrize("codec, ext, encoder", [
     ("h264", ".mp4", "libx264"),
     ("hevc", ".mp4", "libx265"),

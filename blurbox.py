@@ -356,6 +356,43 @@ def available_encoders() -> frozenset[str]:
     return frozenset(names)
 
 
+# The GPU encoders tried, in this order, for a family: NVIDIA, then Intel.
+# shortcut: no AMD (amf), Linux VAAPI or macOS VideoToolbox, untested here;
+# add them with a machine to test their quality options on
+GPU_ENCODERS = {"h264": ("h264_nvenc", "h264_qsv"), "hevc": ("hevc_nvenc", "hevc_qsv"),
+                "av1": ("av1_nvenc", "av1_qsv")}
+
+
+@functools.cache
+def encoder_works(encoder: str, pix_fmt: str) -> bool:
+    """Whether `encoder` encodes a frame here, keeping the bit depth and the
+    chroma of `pix_fmt`. GPU encoders are listed whether or not their GPU is
+    there, and ffmpeg feeds an encoder that lacks a pixel format a lesser
+    one without a word: 10-bit video, HDR included, would come out in 8 bits."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "frame.mkv"
+        try:
+            want = av.VideoFormat(pix_fmt or "yuv420p")
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=s=256x256",
+                            "-frames:v", "1", "-vf", f"format={want.name}", "-c:v", encoder,
+                            str(out)], capture_output=True, timeout=20, check=True,
+                           creationflags=NO_WINDOW)
+            with av.open(str(out)) as c:
+                got = c.streams.video[0].format
+        except (OSError, subprocess.SubprocessError, av.FFmpegError, ValueError, IndexError):
+            return False
+    return (got.components[0].bits >= want.components[0].bits
+            and (got.chroma_width(256), got.chroma_height(256))
+            == (want.chroma_width(256), want.chroma_height(256)))
+
+
+def gpu_encoder(family: str, pix_fmt: str) -> str | None:
+    """The first GPU encoder of `family` that works here, or None."""
+    enc = available_encoders()
+    return next((e for e in GPU_ENCODERS.get(family, ())
+                 if e in enc and encoder_works(e, pix_fmt)), None)
+
+
 @functools.cache
 def ffmpeg_version() -> str:
     """ffmpeg's version line, e.g. "ffmpeg version 9.0.2-full_build-..."."""
@@ -496,9 +533,11 @@ def build_filter(items: list[Item], info: VideoInfo) -> str:
     return ";".join(parts)
 
 
-def plan_streams(info: VideoInfo, out: Path, crf: int) -> tuple[list[str], list[str]]:
+def plan_streams(info: VideoInfo, out: Path, crf: int,
+                 gpu: bool = False) -> tuple[list[str], list[str]]:
     """Output options that keep as much of the source as `out`'s container
-    allows, and notes on anything converted or left out."""
+    allows, and notes on anything converted or left out. With `gpu`, a GPU
+    encoder of the same family encodes the video, if one works here."""
     ext = out.suffix.lower()
     ext = ".mp4" if ext == ".m4v" else ext
     enc = available_encoders()
@@ -518,17 +557,29 @@ def plan_streams(info: VideoInfo, out: Path, crf: int) -> tuple[list[str], list[
     family = {"libx264": "h264", "libx265": "hevc", "libsvtav1": "av1", "libvpx-vp9": "vp9"}[vcodec]
     if family != info.codec:
         notes.append(f"Video re-encoded as {family.upper()} (source: {info.codec}).")
-    args = ["-c:v", vcodec, "-crf", str(crf)]
-    if vcodec == "libx264":
-        args += ["-preset", "medium"]
-    elif vcodec == "libx265":
-        args += ["-preset", "medium", "-x265-params", "log-level=error"]
-        if ext in (".mp4", ".mov"):
-            args += ["-tag:v", "hvc1"]  # the tag Apple players require for HEVC
-    elif vcodec == "libsvtav1":
-        args += ["-preset", "6"]
+    hw = gpu_encoder(family, info.pix_fmt) if gpu else None
+    if gpu and not hw:
+        notes.append(f"No GPU encoder for {family.upper()} works on this computer: "
+                     "the CPU encodes the video.")
+    # GPU encoders take 1 to 51 (0 is "automatic" for NVENC), on a scale
+    # close to the CRF's
+    q = str(min(max(crf, 1), 51))
+    if hw and hw.endswith("_nvenc"):
+        args = ["-c:v", hw, "-preset", "p5", "-rc", "vbr", "-cq", q, "-b:v", "0"]
+    elif hw:
+        args = ["-c:v", hw, "-global_quality", q]
     else:
-        args += ["-b:v", "0", "-row-mt", "1"]
+        args = ["-c:v", vcodec, "-crf", str(crf)]
+        if vcodec == "libx264":
+            args += ["-preset", "medium"]
+        elif vcodec == "libx265":
+            args += ["-preset", "medium", "-x265-params", "log-level=error"]
+        elif vcodec == "libsvtav1":
+            args += ["-preset", "6"]
+        else:
+            args += ["-b:v", "0", "-row-mt", "1"]
+    if family == "hevc" and ext in (".mp4", ".mov"):
+        args += ["-tag:v", "hvc1"]  # the tag Apple players require for HEVC
     for opt, value in info.color.items():
         args += [opt, value]
 
@@ -597,12 +648,12 @@ def check_areas(areas: list[Area], info: VideoInfo):
 
 
 def render_command(video: Path, info: VideoInfo, areas: list[Area], out: Path,
-                   crf: int) -> tuple[list[str], list[str]]:
+                   crf: int, gpu: bool = False) -> tuple[list[str], list[str]]:
     """The ffmpeg command that writes `out`, and the notes on what gets
     converted or left out. Raises ValueError like check_areas."""
     check_areas(areas, info)
     items = [(a, a.clipped(info.width, info.height)) for a in areas]
-    stream_args, notes = plan_streams(info, out, crf)
+    stream_args, notes = plan_streams(info, out, crf, gpu)
     return build_render_cmd(video, out, build_filter(items, info), stream_args), notes
 
 
@@ -731,14 +782,43 @@ def ai_is_local(url: str) -> bool:
     return host in ("localhost", "::1") or host.startswith("127.")
 
 
-def ai_settings_path() -> Path:
-    """Where the AI settings (provider, URL, model, key) are kept: per user,
-    never in a project, which people share along with the video."""
+def config_dir() -> Path:
+    """Where the settings are kept: per user, never in a project, which
+    people share along with the video."""
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home())
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "blurbox" / "ai.json"
+    return base / "blurbox"
+
+
+def ai_settings_path() -> Path:
+    """The AI settings: provider, URL, model, key."""
+    return config_dir() / "ai.json"
+
+
+SETTINGS_DEFAULTS = {"gpu": False}
+
+
+def settings_path() -> Path:
+    """The window's remembered choices, such as encoding on the GPU."""
+    return config_dir() / "settings.json"
+
+
+def load_settings() -> dict:
+    try:
+        saved = json.loads(settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    saved = saved if isinstance(saved, dict) else {}
+    return {k: saved[k] if isinstance(saved.get(k), type(v)) else v
+            for k, v in SETTINGS_DEFAULTS.items()}
+
+
+def save_settings(s: dict):
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(s, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def load_ai_settings() -> dict:
@@ -1517,6 +1597,9 @@ class App:
         self.mode = tk.StringVar(value="black")
         self.strength = tk.StringVar(value="20")
         self.crf = tk.StringVar(value="18")
+        self.gpu = tk.BooleanVar(value=load_settings()["gpu"])
+        self.gpu.trace_add("write", lambda *_: save_settings(
+            {**load_settings(), "gpu": self.gpu.get()}))
         self.start_text = tk.StringVar()
         self.end_text = tk.StringVar()
         self.show_effect = tk.BooleanVar(value=True)
@@ -1586,6 +1669,11 @@ class App:
         crf.pack(side="right", padx=(4, 10))
         tb.ToolTip(crf, text="CRF: lower = better quality and a bigger file")
         tb.Label(top, text="Quality").pack(side="right")
+        gpu = tb.Checkbutton(top, text="GPU", variable=self.gpu, bootstyle="round-toggle")
+        gpu.pack(side="right", padx=(0, 10))
+        tb.ToolTip(gpu, text="Encode the video on the graphics card (NVIDIA or Intel): many "
+                             "times faster, but at the same Quality the file comes out bigger. "
+                             "Without a graphics card that can, the CPU encodes")
         tb.Separator(top, orient="vertical").pack(side="right", fill="y", padx=8, pady=4)
         for icon, command, tip in [("terminal", self.show_ffmpeg,
                                     "Show the ffmpeg command Render will run, ready to copy, "
@@ -2577,7 +2665,8 @@ class App:
         what gets converted or left out. Raises ValueError like
         check_renderable. The ffmpeg window shows exactly this."""
         self.check_renderable()
-        return render_command(self.video, self.info, self.areas, out, int(self.crf.get()))
+        return render_command(self.video, self.info, self.areas, out, int(self.crf.get()),
+                              self.gpu.get())
 
     def render(self):
         if self._refuse_while_working():
@@ -2858,6 +2947,9 @@ def cli(argv: list[str]) -> int:
                         help="the video to write (default: <video>_covered.<ext>)")
     render.add_argument("--quality", type=int, metavar="CRF",
                         help="video quality, lower is better (default: the project's, or 18)")
+    render.add_argument("--gpu", action="store_true",
+                        help="encode on the graphics card (NVIDIA or Intel) if one can: "
+                             "many times faster, bigger files")
     for p in (find, render):
         what = p.add_mutually_exclusive_group()
         what.add_argument("--look-for", choices=LOOK_FOR, help="what to cover (default: faces)")
@@ -2931,7 +3023,7 @@ def cli(argv: list[str]) -> int:
         # Written under a temporary name first, so a failed render or Ctrl+C
         # leaves no half-written video and keeps an earlier file in place
         part = out.with_name(f"{out.stem}.part{out.suffix}")
-        cmd, notes = render_command(video, info, areas, part, crf)
+        cmd, notes = render_command(video, info, areas, part, crf, a.gpu)
         for n in notes:
             _say(f"Note: {n}")
         _say(f"Rendering {out}")

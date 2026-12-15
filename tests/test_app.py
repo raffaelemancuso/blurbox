@@ -30,6 +30,13 @@ def dialogs(monkeypatch):
     return state
 
 
+@pytest.fixture(autouse=True)
+def own_settings(tmp_path, monkeypatch):
+    """Settings files of the test's own, never the user's."""
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+
+
 @pytest.fixture(scope="session")
 def tk_root():
     # One Tk interpreter for the whole run: creating many in one process
@@ -487,6 +494,18 @@ def test_a_long_area_list_has_a_scrollbar(app):
     bars = [w for w in app.area_list.master.winfo_children()
             if w.winfo_class() == "TScrollbar"]
     assert len(bars) == 1 and bars[0].get()[1] < 1  # tied to the list, part of it shown
+
+
+def test_the_gpu_switch_is_remembered_and_used(app, monkeypatch, tmp_path):
+    monkeypatch.setattr(bb, "gpu_encoder", lambda family, pix: "h264_nvenc")
+    app.new_area()
+    app.full.set(True)
+    app.gpu.set(True)
+    cmd, _ = app.render_command(tmp_path / "out.mp4")
+    assert cmd[cmd.index("-c:v") + 1] == "h264_nvenc"
+    assert bb.load_settings()["gpu"] is True
+    app.gpu.set(False)
+    assert bb.load_settings()["gpu"] is False
 
 
 # Zoom and pan ---------------------------------------------------------------

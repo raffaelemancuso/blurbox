@@ -93,7 +93,7 @@ since a shortcut and the file type store absolute paths.
 
 - **Layout**: the frame and its timeline on the left, the areas and the
   selected one's settings in the sidebar on the right (drag the divider to
-  resize it), files, zoom, quality and Render in the toolbar, messages in the
+  resize it), files, zoom, quality, GPU and Render in the toolbar, messages in the
   status bar. The theme is light or dark as the system is; the moon
   button or View → Dark theme switches it. Help → Keyboard shortcuts lists
   the keys.
@@ -208,8 +208,8 @@ there to check the areas before rendering. It takes:
   window. Another provider brings its own URL and saved key, and needs
   `--model` (Ollama has a default one).
 
-`render` writes next to the video unless `-o` says where, and `--quality`
-sets the CRF. A video given to `render` takes the same options as `find`.
+`render` writes next to the video unless `-o` says where, `--quality`
+sets the CRF, and `--gpu` encodes on the graphics card (see Output). A video given to `render` takes the same options as `find`.
 Neither command replaces an existing file without `--force`. Progress goes to
 the error output; `blurbox find --help` and `blurbox render --help` list
 every option.
@@ -232,6 +232,15 @@ possible) or left out, and a dialog lists it before rendering starts.
 The quality setting is x264/x265-style CRF: lower means better and larger.
 The same number looks better with HEVC than with H.264, so 22–24 is usually
 enough for HEVC sources.
+
+The GPU switch next to Quality (`--gpu` on the command line) encodes the
+video on the graphics card: NVIDIA (NVENC) first, then Intel (Quick Sync).
+It is many times faster than the CPU, but at the same Quality the file comes
+out larger (about twice, in a test with HEVC). blurbox uses a graphics card
+only if it keeps the video's bit depth and colour sampling; otherwise, as
+with H.264 10-bit on most cards, or without a graphics card that can, the
+CPU encodes and the dialog says so. AMD cards and Linux VAAPI are not
+supported yet.
 
 ## Development
 
