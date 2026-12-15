@@ -391,9 +391,10 @@ def effect_chain(mode: str, w: int, h: int, strength: int, full_range: bool) -> 
         return [("lutyuv", f"y={y}:u=(minval+maxval)/2:v=(minval+maxval)/2")]
     if mode == "blur":
         return [("gblur", f"sigma={strength}")]
-    # Pixelate: shrink the area, then blow it back up without smoothing
-    return [("scale", f"{max(1, w // strength)}:{max(1, h // strength)}:flags=area"),
-            ("scale", f"{w}:{h}:flags=neighbor")]
+    # Pixelate: average each block. Not scale down and up: ffmpeg's scaler changed
+    # in 9.1, so the render (system ffmpeg) stopped matching the preview (PyAV's)
+    block = min(max(strength, 1), 1024)  # pixelize's limits
+    return [("pixelize", f"w={block}:h={block}")]
 
 
 def apply_effects(img: Image.Image, items: list[tuple["Area", tuple[int, int, int, int]]]) -> Image.Image:

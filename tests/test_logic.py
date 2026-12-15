@@ -95,10 +95,10 @@ def test_effect_chains():
     assert vars_black(False) == "y=minval:u=(minval+maxval)/2:v=(minval+maxval)/2"
     assert vars_black(True).startswith("y=0:")  # full-range black is 0
     assert bb.effect_chain("blur", 100, 100, 7, False) == [("gblur", "sigma=7")]
-    assert bb.effect_chain("pixelate", 300, 120, 16, False) == [
-        ("scale", "18:7:flags=area"), ("scale", "300:120:flags=neighbor")]
-    # a block bigger than the area still leaves one block, never zero
-    assert bb.effect_chain("pixelate", 10, 10, 50, False)[0] == ("scale", "1:1:flags=area")
+    assert bb.effect_chain("pixelate", 300, 120, 16, False) == [("pixelize", "w=16:h=16")]
+    # block sizes kept within pixelize's 1..1024
+    assert bb.effect_chain("pixelate", 10, 10, 0, False) == [("pixelize", "w=1:h=1")]
+    assert bb.effect_chain("pixelate", 4000, 3000, 2000, False) == [("pixelize", "w=1024:h=1024")]
 
 
 def vars_black(full_range: bool) -> str:
@@ -455,3 +455,14 @@ def test_run_ffmpeg_ends_at_100_only_when_the_render_succeeds():
     seen.clear()
     assert bb.run_ffmpeg([sys.executable, "-c", report.format(1)], 3.0, seen.append)[0] == 1
     assert seen == [98.0]
+
+
+def test_pixelate_blocks_are_the_block_size():
+    """"Block size (px)" means it: blocks start every `strength` pixels from
+    the area's corner, whatever ffmpeg's scaler does (the last block may be
+    cut short; on 4:2:0 video pixelize rounds odd sizes down to even)."""
+    img = Image.new("RGB", (100, 20))
+    img.putdata([(x * 2, x * 2, x * 2) for _ in range(20) for x in range(100)])
+    out = bb.apply_effects(img, [(Area(0, 0, 100, 20, "pixelate", 8), (0, 0, 100, 20))])
+    row = [out.getpixel((x, 10)) for x in range(100)]
+    assert [x for x in range(1, 100) if row[x] != row[x - 1]] == list(range(8, 100, 8))
