@@ -533,6 +533,87 @@ def build_render_cmd(src: Path, out: Path, filtergraph: str, stream_args: list[s
             "-map_metadata", "0", "-progress", "pipe:1", "-nostats", str(out)]
 
 
+def check_areas(areas: list[Area], info: VideoInfo):
+    """Raise ValueError, with a message for the user, if `areas` cannot be rendered."""
+    empty = [str(i + 1) for i, a in enumerate(areas) if not a.clipped(info.width, info.height)]
+    if empty:
+        raise ValueError(f"Area {', '.join(empty)} has not been drawn: draw or delete it.")
+    if not areas:
+        raise ValueError("Draw an area to cover first.")
+
+
+def render_command(video: Path, info: VideoInfo, areas: list[Area], out: Path,
+                   crf: int) -> tuple[list[str], list[str]]:
+    """The ffmpeg command that writes `out`, and the notes on what gets
+    converted or left out. Raises ValueError like check_areas."""
+    check_areas(areas, info)
+    items = [(a, a.clipped(info.width, info.height)) for a in areas]
+    stream_args, notes = plan_streams(info, out, crf)
+    return build_render_cmd(video, out, build_filter(items, info), stream_args), notes
+
+
+def run_ffmpeg(cmd: list[str], duration: float, progress,
+               started=lambda proc: None) -> tuple[int, str]:
+    """Run a render command, passing the percentage done to `progress` and
+    the process to `started`; return ffmpeg's exit code and error output."""
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True,
+                                creationflags=NO_WINDOW)
+        started(proc)
+        try:
+            for line in proc.stdout:
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_us" and value.isdigit():
+                    progress(min(100.0, int(value) / 1e6 / duration * 100))
+            rc = proc.wait()
+        except BaseException:  # Ctrl+C on the command line: ffmpeg has no console to get it
+            proc.kill()
+            proc.wait()
+            raise
+        err.seek(0)
+        return rc, err.read().decode(errors="replace").strip()
+
+
+def default_output(video: Path, suffix: str | None = None) -> Path:
+    """Where a render goes by default: next to the video, as <name>_covered,
+    in the same container when blurbox can write it."""
+    if suffix is None:
+        suffix = video.suffix.lower()
+        suffix = suffix if suffix in (".mp4", ".mkv", ".mov", ".webm", ".m4v") else ".mp4"
+    return video.parent / f"{video.stem}_covered{suffix}"
+
+
+def project_data(video: Path, path: Path, areas: list[Area], crf: int,
+                 position: float = 0) -> dict:
+    """What a project file saved at `path` holds."""
+    # The video is found relative to the project first, so a folder
+    # holding both can be moved or copied to another PC
+    try:
+        rel = Path(os.path.relpath(video.resolve(), path.resolve().parent)).as_posix()
+    except ValueError:  # different drive on Windows
+        rel = None
+    return {"app": "blurbox", "version": 1, "video": rel, "video_absolute": str(video.resolve()),
+            "areas": [a.to_json() for a in areas], "crf": crf, "position": round(position, 4)}
+
+
+def read_project(path: Path) -> tuple[dict, list[Area], list[Path]]:
+    """A project file's data, its areas, and where its video may be, the
+    path relative to the project first. Raises OSError or ValueError."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("app") != "blurbox" or "areas" not in data:
+        raise ValueError("Not a blurbox project file.")
+    try:
+        areas = [Area.from_json(d) for d in data["areas"]]
+    except (TypeError, KeyError, AttributeError) as e:
+        raise ValueError(f"Damaged blurbox project file: {e}") from None
+    candidates = []
+    if data.get("video"):
+        candidates.append(path.parent / data["video"])
+    if data.get("video_absolute"):
+        candidates.append(Path(data["video_absolute"]))
+    return data, areas, candidates
+
+
 # AI prefill -----------------------------------------------------------------
 
 Rect = tuple[int, int, int, int]  # x, y, w, h in video pixels
@@ -753,6 +834,37 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
         areas.append(((x0, y0, x1 - x0, y1 - y0),
                       (max(tr["first"] - step / 2, 0.0), min(tr["last"] + step / 2, duration))))
     return areas
+
+
+def scan_times(duration: float, step: float) -> list[float]:
+    """The times of the frames a scan asks about: one every `step` s."""
+    return [i * step for i in range(max(1, math.ceil(duration / step)))]
+
+
+def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list[float],
+               step: float | None, cancel: threading.Event,
+               progress) -> list[tuple[Rect, tuple[float, float] | None]]:
+    """Ask the model in the settings `s` about the frames at `times` and turn
+    its boxes into areas, each with its time range (None when `step` is None:
+    one frame, so always on). Stops early once `cancel` is set; `progress`
+    gets the percentage done."""
+    workers = 1 if ai_is_local(s["url"]) else AI_WORKERS
+    samples = []
+    reader = FrameReader(video, info)
+    try:
+        with ThreadPoolExecutor(workers) as pool:
+            # A batch at a time, so only a few decoded frames are held
+            for i in range(0, len(times), workers):
+                if cancel.is_set():
+                    break
+                frames = [f for t in times[i:i + workers] if (f := reader.get(t))]
+                found = pool.map(lambda f: detect(f[0], prompt, s), frames)
+                samples += [(t, boxes) for (_, t), boxes in zip(frames, found)]
+                progress(min(100.0, (i + workers) / len(times) * 100))
+    finally:
+        reader.close()
+    areas = merge_detections(samples, step or 1.0, info.duration, info.width, info.height)
+    return [(rect, None if step is None else rng) for rect, rng in areas]
 
 
 class FrameReader:
@@ -1739,22 +1851,7 @@ class App:
             crf = int(self.crf.get())
         except ValueError:
             crf = 18
-
-        # The video is found relative to the project first, so a folder
-        # holding both can be moved or copied to another PC
-        try:
-            rel = Path(os.path.relpath(self.video.resolve(), path.resolve().parent)).as_posix()
-        except ValueError:  # different drive on Windows
-            rel = None
-        data = {
-            "app": "blurbox",
-            "version": 1,
-            "video": rel,
-            "video_absolute": str(self.video.resolve()),
-            "areas": [a.to_json() for a in self.areas],
-            "crf": crf,
-            "position": round(self.pos.get(), 4),
-        }
+        data = project_data(self.video, path, self.areas, crf, self.pos.get())
         try:
             path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
         except OSError as e:
@@ -1775,19 +1872,10 @@ class App:
                 return
         path = Path(path)
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("app") != "blurbox" or "areas" not in data:
-                raise ValueError("Not a blurbox project file.")
-            areas = [Area.from_json(d) for d in data["areas"]]
-        except (OSError, ValueError, TypeError, KeyError) as e:
+            data, areas, candidates = read_project(path)
+        except (OSError, ValueError) as e:
             messagebox.showerror("Cannot open project", str(e))
             return
-
-        candidates = []
-        if data.get("video"):
-            candidates.append(path.parent / data["video"])
-        if data.get("video_absolute"):
-            candidates.append(Path(data["video_absolute"]))
         video = next((c for c in candidates if c.is_file()), None)
         if video is None:
             missing = candidates[-1].name if candidates else "the video"
@@ -2396,33 +2484,21 @@ class App:
         areas and settings cannot be rendered."""
         if not self.info:
             raise ValueError("Open a video first.")
-        empty = [str(i + 1) for i, a in enumerate(self.areas)
-                 if not a.clipped(self.info.width, self.info.height)]
-        if empty:
-            raise ValueError(f"Area {', '.join(empty)} has not been drawn: draw or delete it.")
-        if not self.areas:
-            raise ValueError("Draw an area to cover first.")
+        check_areas(self.areas, self.info)
         try:
             int(self.crf.get())
         except ValueError:
             raise ValueError("The quality (CRF) must be a whole number.") from None
 
     def default_output(self, suffix: str | None = None) -> Path:
-        """Where the render goes by default: next to the video, as
-        <name>_covered, in the same container when blurbox can write it."""
-        if suffix is None:
-            suffix = self.video.suffix.lower()
-            suffix = suffix if suffix in (".mp4", ".mkv", ".mov", ".webm", ".m4v") else ".mp4"
-        return self.video.parent / f"{self.video.stem}_covered{suffix}"
+        return default_output(self.video, suffix)
 
     def render_command(self, out: Path) -> tuple[list[str], list[str]]:
         """The ffmpeg command Render runs to write `out`, and the notes on
         what gets converted or left out. Raises ValueError like
         check_renderable. The ffmpeg window shows exactly this."""
         self.check_renderable()
-        items = [(a, a.clipped(self.info.width, self.info.height)) for a in self.areas]
-        stream_args, notes = plan_streams(self.info, out, int(self.crf.get()))
-        return build_render_cmd(self.video, out, build_filter(items, self.info), stream_args), notes
+        return render_command(self.video, self.info, self.areas, out, int(self.crf.get()))
 
     def render(self):
         if self._refuse_while_working():
@@ -2456,16 +2532,8 @@ class App:
                          daemon=True).start()
 
     def _run_ffmpeg(self, cmd, out, duration):
-        with tempfile.TemporaryFile() as err:
-            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True,
-                                         creationflags=NO_WINDOW)
-            for line in self.proc.stdout:
-                key, _, value = line.strip().partition("=")
-                if key == "out_time_us" and value.isdigit():
-                    self.events.put(("progress", min(100.0, int(value) / 1e6 / duration * 100)))
-            rc = self.proc.wait()
-            err.seek(0)
-            msg = err.read().decode(errors="replace").strip()
+        rc, msg = run_ffmpeg(cmd, duration, lambda pct: self.events.put(("progress", pct)),
+                             lambda proc: setattr(self, "proc", proc))
         self.events.put(("done", rc, msg, out))
 
     def cancel(self):
@@ -2561,7 +2629,7 @@ class App:
         if step is None:
             times = [self.shown_time if self.shown_time is not None else self.pos.get()]
         else:
-            times = [i * step for i in range(max(1, math.ceil(self.info.duration / step)))]
+            times = scan_times(self.info.duration, step)
         self.scan_cancel, self.scan_mode = threading.Event(), mode
         self.progress["value"] = 0
         self.status.set(f"Asking {s['model']} about {len(times)} frame"
@@ -2571,25 +2639,9 @@ class App:
                          daemon=True).start()
 
     def _scan(self, prompt, s, times, step, cancel: threading.Event):
-        workers = 1 if ai_is_local(s["url"]) else AI_WORKERS
-        samples = []
         try:
-            reader = FrameReader(self.video, self.info)
-            try:
-                with ThreadPoolExecutor(workers) as pool:
-                    # A batch at a time, so only a few decoded frames are held
-                    for i in range(0, len(times), workers):
-                        if cancel.is_set():
-                            break
-                        frames = [f for t in times[i:i + workers] if (f := reader.get(t))]
-                        found = pool.map(lambda f: detect(f[0], prompt, s), frames)
-                        samples += [(t, boxes) for (_, t), boxes in zip(frames, found)]
-                        self.events.put(("progress", min(100.0, (i + workers) / len(times) * 100)))
-            finally:
-                reader.close()
-            areas = merge_detections(samples, step or 1.0, self.info.duration,
-                                     self.info.width, self.info.height)
-            result = [(rect, None if step is None else rng) for rect, rng in areas]
+            result = scan_video(self.video, self.info, prompt, s, times, step, cancel,
+                                lambda pct: self.events.put(("progress", pct)))
         except Exception as e:  # shown to the user; the app goes on
             result = e
         self.events.put(("ai_done", result, cancel.is_set()))

@@ -390,3 +390,45 @@ def test_parse_boxes_skips_thinking_prose_and_bad_numbers():
             '[{"bbox_2d": [0, 0, 500, 500]}, {"bbox_2d": [NaN, 0, 10, 10]}]\n```\n'
             'Plates: [{"bbox_2d": [600, 600, 700, 700]}] Again: [{"bbox_2d": [0, 0, 500, 500]}]')
     assert bb.parse_boxes(text, 100, 100) == [(0, 0, 50, 50), (60, 60, 10, 10)]
+
+
+def test_project_data_roundtrip(tmp_path):
+    video = tmp_path / "v" / "clip.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    path = tmp_path / "p" / "clip_blurbox.json"
+    path.parent.mkdir()
+    areas = [Area(1, 2, 30, 40, "blur", 20, [(0.5, 2.0)]), Area(full=True)]
+    data = bb.project_data(video, path, areas, 23, 1.5)
+    assert data["video"] == "../v/clip.mp4" and data["crf"] == 23 and data["position"] == 1.5
+    path.write_text(json.dumps(data), encoding="utf-8")
+    got, got_areas, candidates = bb.read_project(path)
+    assert got_areas == areas and candidates[0].resolve() == video.resolve()
+    assert candidates[1] == video.resolve()
+    path.write_text('{"app": "other"}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        bb.read_project(path)
+    path.write_text('[1, 2]', encoding="utf-8")
+    with pytest.raises(ValueError):
+        bb.read_project(path)
+
+
+def test_scan_times_cover_the_video():
+    assert bb.scan_times(3.0, 1.0) == [0.0, 1.0, 2.0]
+    assert bb.scan_times(2.5, 1.0) == [0.0, 1.0, 2.0]
+    assert bb.scan_times(0.4, 1.0) == [0.0]
+
+
+@pytest.mark.media
+def test_scan_video_without_tk(media, monkeypatch):
+    import threading
+    monkeypatch.setattr(bb, "detect", lambda img, p, s: [(10, 10, 40, 40)])
+    info = bb.probe(media["mp4"])
+    done = []
+    found = bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [0.0, 1.0, 2.0],
+                          1.0, threading.Event(), done.append)
+    assert len(found) == 1 and found[0][1] == pytest.approx((0.0, 2.5))
+    assert done[-1] == 100
+    one = bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [1.0], None,
+                        threading.Event(), done.append)
+    assert one[0][1] is None
