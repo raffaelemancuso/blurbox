@@ -77,8 +77,9 @@ def test_find_refuses_to_overwrite_without_force(video, asked):
 @pytest.mark.parametrize("args", [
     ["--every", "0"], ["--every", "-1"], ["--at", "99"], ["--at", "x"],
     ["--look-for", "cats"], ["--every", "1", "--at", "1"], ["--provider", "openai"],
-    ["--provider", "other"]])
-def test_bad_find_arguments_exit_2(video, asked, args):
+    ["--provider", "other"], ["-o", "no_such_folder/p.json"]])
+def test_bad_find_arguments_exit_2(video, asked, args, monkeypatch):
+    monkeypatch.chdir(video.parent)  # where a relative -o would land
     assert run("find", video, *args) == 2
     assert asked == []
 
@@ -100,6 +101,38 @@ def test_cli_provider_switch_takes_its_own_url_and_key(video, asked):
     assert asked[-1][1]["model"] == bb.AI_DEFAULTS["model"]
 
 
+def test_a_new_url_gets_no_saved_key(video, asked, capsys):
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "url": "https://api.openai.com/v1",
+                         "model": "gpt-x", "key": "sk-o"})
+    assert run("find", video, "--url", "http://192.168.1.50:8000/v1", "--model", "llava") == 0
+    assert asked[-1][1]["key"] == "" and "--key" in capsys.readouterr().err
+    assert run("find", video, "--force", "--url", "http://192.168.1.50:8000/v1", "--key", "k2") == 0
+    assert asked[-1][1]["key"] == "k2"
+    assert run("find", video, "--force", "--url", "https://api.openai.com/v1/") == 0
+    assert asked[-1][1]["key"] == "sk-o"  # the URL it was saved with
+
+
+@pytest.mark.parametrize("args", [
+    ["--quality", "-1"], ["--quality", "64"], ["-o", "out"], ["-o", "out.avi"],
+    ["-o", "no_such_folder/out.mp4"]])
+def test_bad_render_arguments_exit_2_before_asking(video, asked, args, monkeypatch):
+    monkeypatch.chdir(video.parent)  # where a relative -o would land
+    assert run("render", video, "--look-for", "faces", *args) == 2
+    assert asked == []
+
+
+def test_a_failed_render_keeps_the_earlier_output(video, monkeypatch):
+    out = video.parent / "out.mp4"
+    out.write_bytes(b"earlier")
+
+    def fails(cmd, *a, **k):
+        Path(cmd[-1]).write_bytes(b"half")
+        return 1, "boom"
+    monkeypatch.setattr(bb, "run_ffmpeg", fails)
+    assert run("render", video, "--look-for", "faces", "-o", out, "--force") == 1
+    assert out.read_bytes() == b"earlier" and list(video.parent.glob("out*")) == [out]
+
+
 def test_render_a_project(video, monkeypatch, capsys):
     cmds, real = [], bb.run_ffmpeg
     monkeypatch.setattr(bb, "run_ffmpeg", lambda cmd, *a, **k: cmds.append(cmd) or real(cmd, *a, **k))
@@ -109,7 +142,7 @@ def test_render_a_project(video, monkeypatch, capsys):
     assert out.stat().st_size > 0 and bb.probe(out).duration == pytest.approx(3, abs=0.1)
     assert cmds[0][cmds[0].index("-crf") + 1] == "30"
     err = capsys.readouterr().err
-    assert "Rendering" in err and str(out) in err
+    assert "Rendering: 100%" in err and str(out) in err
 
 
 def test_render_a_video_in_one_go(video, asked):
@@ -142,7 +175,7 @@ def test_ctrl_c_during_a_render_leaves_no_output(video, monkeypatch):
         raise KeyboardInterrupt
     monkeypatch.setattr(bb, "run_ffmpeg", interrupted)
     assert run("render", video, "--look-for", "faces", "-o", out) == 130
-    assert not out.exists()
+    assert list(video.parent.glob("out*")) == []
 
 
 def test_without_ffmpeg_the_cli_says_so(video, monkeypatch, capsys):

@@ -575,12 +575,15 @@ def run_ffmpeg(cmd: list[str], duration: float, progress,
         return rc, err.read().decode(errors="replace").strip()
 
 
+OUTPUT_SUFFIXES = (".mp4", ".mkv", ".mov", ".webm", ".m4v")  # containers a render can write
+
+
 def default_output(video: Path, suffix: str | None = None) -> Path:
     """Where a render goes by default: next to the video, as <name>_covered,
     in the same container when blurbox can write it."""
     if suffix is None:
         suffix = video.suffix.lower()
-        suffix = suffix if suffix in (".mp4", ".mkv", ".mov", ".webm", ".m4v") else ".mp4"
+        suffix = suffix if suffix in OUTPUT_SUFFIXES else ".mp4"
     return video.parent / f"{video.stem}_covered{suffix}"
 
 
@@ -2718,6 +2721,10 @@ def _cli_settings(parser: argparse.ArgumentParser, a: argparse.Namespace) -> dic
     if name and name != s["provider"]:
         s.update(provider=name, url=AI_PROVIDERS[name][0], key=s["keys"].get(name, ""),
                  model=AI_DEFAULTS["model"] if name == AI_DEFAULTS["provider"] else "")
+    if a.url and a.url.rstrip("/") != s["url"].rstrip("/") and s["key"] and not a.key:
+        s["key"] = ""
+        _say("The saved API key goes only to the URL it was saved with: "
+             "add --key to send one to this URL.")
     for k in ("url", "model", "key"):
         if getattr(a, k):
             s[k] = getattr(a, k)
@@ -2789,6 +2796,12 @@ def cli(argv: list[str]) -> int:
     a = parser.parse_args(argv)
     if a.every is not None and not 0 < a.every < math.inf:
         parser.error("--every must be a number of seconds above 0")
+    if a.command == "render" and a.quality is not None and not 0 <= a.quality <= 63:
+        parser.error("--quality must be between 0 and 63")
+    if a.output and not a.output.parent.is_dir():
+        parser.error(f"-o: there is no folder {a.output.parent}")
+    if a.command == "render" and a.output and a.output.suffix.lower() not in OUTPUT_SUFFIXES:
+        parser.error(f"-o: the video must end in {', '.join(OUTPUT_SUFFIXES)}")
     if not FFMPEG or not FFPROBE:
         _say("blurbox: ffmpeg and ffprobe must be on PATH.")
         return 1
@@ -2830,19 +2843,23 @@ def cli(argv: list[str]) -> int:
                            encoding="utf-8", newline="\n")
             _say(f"Project written: {out}")
             return 0
-        cmd, notes = render_command(video, info, areas, out, crf)
+        # Written under a temporary name first, so a failed render or Ctrl+C
+        # leaves no half-written video and keeps an earlier file in place
+        part = out.with_name(f"{out.stem}.part{out.suffix}")
+        cmd, notes = render_command(video, info, areas, part, crf)
         for n in notes:
             _say(f"Note: {n}")
         _say(f"Rendering {out}")
         try:
             rc, msg = run_ffmpeg(cmd, info.duration, _progress("Rendering"))
-        except BaseException:  # Ctrl+C: no half-written video left behind
-            out.unlink(missing_ok=True)
+        except BaseException:
+            part.unlink(missing_ok=True)
             raise
         if rc != 0:
-            out.unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
             _say(f"ffmpeg failed (exit code {rc}):\n{msg[-3000:]}")
             return 1
+        os.replace(part, out)
         _say(f"Written: {out}")
         return 0
     except KeyboardInterrupt:
