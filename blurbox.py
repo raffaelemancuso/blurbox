@@ -1524,8 +1524,12 @@ class App:
             b.pack(side="left", padx=(0, 2))
             tb.ToolTip(b, text=tip)
         tb.Separator(top, orient="vertical").pack(side="left", fill="y", padx=8, pady=4)
-        tb.Checkbutton(top, text="Show effect (E)", variable=self.show_effect,
-                       bootstyle="round-toggle").pack(side="left", padx=4)
+        show = tb.Checkbutton(top, text="Show effect (E)", variable=self.show_effect,
+                              bootstyle="round-toggle")
+        show.pack(side="left", padx=4)
+        tb.ToolTip(show, text="On: the frame shows the areas covered (blur, pixelate, black "
+                              "box) as the render will. Off: the original frame, with only "
+                              "the areas' outlines, to see what is under them")
         tb.Separator(top, orient="vertical").pack(side="left", fill="y", padx=8, pady=4)
         for icon, command, tip in [
                 ("zoom-out", lambda: self.zoom_by(1 / ZOOM_STEP), "Zoom out (-, or the wheel)"),
@@ -1608,8 +1612,13 @@ class App:
         body.add(side.container, weight=0)
 
         sec = self._section(side, "Areas")
-        self.area_list = tb.Listbox(sec, height=6, exportselection=False, activestyle="none")
-        self.area_list.pack(fill="x")
+        lf = tb.Frame(sec)
+        lf.pack(fill="x")
+        self.area_list = tb.Listbox(lf, height=6, exportselection=False, activestyle="none")
+        bar = tb.Scrollbar(lf, orient="vertical", command=self.area_list.yview)
+        self.area_list.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.area_list.pack(side="left", fill="x", expand=True)
         self.area_list.bind("<<ListboxSelect>>", self._area_selected)
         ab = tb.Frame(sec)
         ab.pack(fill="x", pady=(6, 0))

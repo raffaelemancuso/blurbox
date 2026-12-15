@@ -13,7 +13,8 @@ What changed in each version. On a release, the version's section becomes the no
 
 **Changed**
 - blurbox follows the latest ffmpeg only: rendering needs ffmpeg 9 or later, and an older one is refused with a message that names it
-- A clearer tooltip for the ffmpeg button
+- A clearer tooltip for the ffmpeg button, and one for Show effect
+- The list of areas has a scrollbar
 
 ## 0.4.1 (2026-12-15)
 

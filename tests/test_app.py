@@ -480,6 +480,15 @@ def test_a_project_given_at_start_opens_as_a_project(app, dialogs, tk_root, tmp_
         other.close()
 
 
+def test_a_long_area_list_has_a_scrollbar(app):
+    app.areas = [bb.Area(0, 0, 10, 10, "blur", 3) for _ in range(30)]
+    app._refresh_areas()
+    pump(app)
+    bars = [w for w in app.area_list.master.winfo_children()
+            if w.winfo_class() == "TScrollbar"]
+    assert len(bars) == 1 and bars[0].get()[1] < 1  # tied to the list, part of it shown
+
+
 # Zoom and pan ---------------------------------------------------------------
 
 def under(app, x, y):
