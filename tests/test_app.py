@@ -818,6 +818,17 @@ def test_merge_nearby_areas_shows_the_count_and_undoes(app, dialogs):
     assert len(app.areas) == 3 and "Nothing to undo" in app.status.get()
 
 
+def test_merge_nearby_takes_only_areas_on_together_unless_unticked(app, dialogs):
+    add_areas(app, [10, 25])
+    app.areas[0].ranges, app.areas[1].ranges = [(0.0, 1.0)], [(2.0, 3.0)]
+    w = bb.MergeWindow(app)
+    assert w.same_time.get() and "Nothing to merge" in w.count.cget("text")
+    w.same_time.set(False)
+    assert "2 areas become 1" in w.count.cget("text")
+    w._merge()
+    assert len(app.areas) == 1
+
+
 def test_undo_leaves_the_areas_alone_once_they_changed(app, dialogs):
     add_areas(app, [10, 25])
     app._merge([[0, 1]], "merge")

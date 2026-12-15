@@ -111,10 +111,13 @@ since a shortcut and the file type store absolute paths.
   shows how many areas remain before it does. Area → Merge selected merges
   the areas selected in the list (Ctrl+click, Shift+click). A merged area
   covers the rectangle around its pieces, during all their time ranges,
-  with the first one's effect. The rule looks at space only: areas on at
-  different times merge too, so a merged area can cover much more of the
-  frame than its pieces did, for longer. Ctrl+Z undoes the last merge, as
-  long as the areas have not changed since.
+  with the first one's effect. "Only areas on at the same time", ticked by
+  default, merges only areas whose time ranges overlap or touch (an area
+  always on is on with every other). Untick it to merge by space alone:
+  areas on at different times then merge too, so a merged area can cover
+  much more of the frame than its pieces did, for longer. Merge selected
+  merges whatever you selected. Ctrl+Z undoes the last merge, as long as
+  the areas have not changed since.
 - **Whole frame**: tick it to make the selected area cover the entire
   picture (e.g. blur everything from 0:12 to 0:15); untick it to get its
   rectangle back.

@@ -645,6 +645,17 @@ def test_nearby_groups_grow_with_the_rectangle_around_them():
     assert bb.nearby_groups([a, b, c], 20) == [[0, 1, 2]]
 
 
+def test_nearby_groups_can_require_the_areas_to_be_on_together():
+    a = Area(0, 0, 10, 10, ranges=[(0.0, 1.0)])
+    b = Area(5, 0, 10, 10, ranges=[(1.0, 2.0)])  # touches the first in time
+    c = Area(8, 0, 10, 10, ranges=[(5.0, 6.0)])  # overlaps in space, not in time
+    d = Area(100, 100, 10, 10)
+    assert bb.nearby_groups([a, b, c, d], 0) == [[0, 1, 2]]
+    assert bb.nearby_groups([a, b, c, d], 0, same_time=True) == [[0, 1]]
+    # An area always on is on together with every other: it joins the two
+    assert bb.nearby_groups([a, c, Area(3, 3, 5, 5)], 0, same_time=True) == [[0, 1, 2]]
+
+
 def test_nearby_groups_are_quick_with_hundreds_of_areas():
     import time
     areas = [Area((i % 20) * 50, (i // 20) * 50, 30, 30) for i in range(400)]

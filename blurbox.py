@@ -277,36 +277,50 @@ class Area:
         return f"{i + 1}.  {eff},  {size},  {when}"
 
 
+def join_ranges(*lists: list) -> list:
+    """All the time ranges of `lists` in one list, ranges that touch made one;
+    empty (always on) if one of the lists is."""
+    ranges = []
+    if all(lists):
+        for s, e in sorted(r for rs in lists for r in rs):
+            if ranges and s <= ranges[-1][1]:
+                ranges[-1] = (ranges[-1][0], max(ranges[-1][1], e))
+            else:
+                ranges.append((s, e))
+    return ranges
+
+
 def merge_areas(areas: list[Area]) -> Area:
     """One area for all of `areas`: the rectangle around them, on during
     all their time ranges (ranges that touch become one; always on if one
     of them is), with the first one's effect."""
     x0, y0 = min(a.x for a in areas), min(a.y for a in areas)
     x1, y1 = max(a.x + a.w for a in areas), max(a.y + a.h for a in areas)
-    ranges = []
-    if all(a.ranges for a in areas):
-        for s, e in sorted(r for a in areas for r in a.ranges):
-            if ranges and s <= ranges[-1][1]:
-                ranges[-1] = (ranges[-1][0], max(ranges[-1][1], e))
-            else:
-                ranges.append((s, e))
     first = areas[0]
-    return Area(x0, y0, x1 - x0, y1 - y0, first.mode, first.strength, ranges,
-                any(a.full for a in areas))
+    return Area(x0, y0, x1 - x0, y1 - y0, first.mode, first.strength,
+                join_ranges(*(a.ranges for a in areas)), any(a.full for a in areas))
 
 
-def nearby_groups(areas: list[Area], dist: int) -> list[list[int]]:
+def nearby_groups(areas: list[Area], dist: int, same_time: bool = False) -> list[list[int]]:
     """The indices of the areas to merge, in groups of two or more: areas
     whose rectangles overlap or come within `dist` px of each other, and
     those near the rectangle around a group. Whole-frame and undrawn areas
-    are left out. Space only: areas far apart in time merge too."""
+    are left out. With `same_time`, only areas on at the same time merge:
+    their time ranges overlap or touch (one always on is on with any other);
+    without it, areas far apart in time merge too."""
     groups = [[i] for i, a in enumerate(areas) if not a.full and a.w > 0 and a.h > 0]
     boxes = [(areas[g[0]].x, areas[g[0]].y, areas[g[0]].x + areas[g[0]].w,
               areas[g[0]].y + areas[g[0]].h) for g in groups]
+    ranges = [areas[g[0]].ranges for g in groups]
 
-    def near(a, b):
-        return (max(a[0], b[0]) - min(a[2], b[2]) <= dist
-                and max(a[1], b[1]) - min(a[3], b[3]) <= dist)
+    def near(i, j):
+        a, b = boxes[i], boxes[j]
+        if (max(a[0], b[0]) - min(a[2], b[2]) > dist
+                or max(a[1], b[1]) - min(a[3], b[3]) > dist):
+            return False
+        ra, rb = ranges[i], ranges[j]
+        return (not same_time or not ra or not rb
+                or any(s1 <= e2 and s2 <= e1 for s1, e1 in ra for s2, e2 in rb))
 
     grown = True
     while grown:  # a merged rectangle may reach groups already passed
@@ -315,7 +329,8 @@ def nearby_groups(areas: list[Area], dist: int) -> list[list[int]]:
         while i < len(groups):
             j = i + 1
             while j < len(groups):
-                if near(boxes[i], boxes[j]):
+                if near(i, j):
+                    ranges[i] = join_ranges(ranges[i], ranges.pop(j))
                     b = boxes.pop(j)
                     boxes[i] = (min(boxes[i][0], b[0]), min(boxes[i][1], b[1]),
                                 max(boxes[i][2], b[2]), max(boxes[i][3], b[3]))
@@ -1515,6 +1530,7 @@ class MergeWindow(tk.Toplevel):
         self.title("Merge nearby areas")
         self.transient(app.root)
         self.dist = tk.StringVar(value="20")
+        self.same_time = tk.BooleanVar(value=True)
         body = tb.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
         line = tb.Frame(body)
@@ -1523,6 +1539,8 @@ class MergeWindow(tk.Toplevel):
         tb.Spinbox(line, from_=0, to=500, width=5, textvariable=self.dist).pack(side="left",
                                                                              padx=6)
         tb.Label(line, text="px of each other").pack(side="left")
+        tb.Checkbutton(body, text="Only areas on at the same time", variable=self.same_time,
+                       bootstyle="round-toggle").pack(anchor="w", pady=(10, 0))
         self.count = tb.Label(body, bootstyle="secondary", wraplength=380, justify="left")
         self.count.pack(anchor="w", pady=(10, 0))
         tb.Label(body, wraplength=380, justify="left", bootstyle="secondary",
@@ -1536,7 +1554,8 @@ class MergeWindow(tk.Toplevel):
         self.ok = tb.Button(buttons, text="Merge", bootstyle="primary", command=self._merge)
         self.ok.pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda e: self.destroy())
-        self.dist.trace_add("write", lambda *_: self._count())
+        for var in (self.dist, self.same_time):
+            var.trace_add("write", lambda *_: self._count())
         self._count()
 
     def _groups(self) -> list[list[int]] | None:
@@ -1544,7 +1563,8 @@ class MergeWindow(tk.Toplevel):
             dist = int(self.dist.get())
         except ValueError:
             return None
-        return nearby_groups(self.app.areas, dist) if dist >= 0 else None
+        return (nearby_groups(self.app.areas, dist, self.same_time.get())
+                if dist >= 0 else None)
 
     def _count(self):
         groups = self._groups()
