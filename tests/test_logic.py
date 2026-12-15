@@ -382,6 +382,34 @@ def test_ai_settings_roundtrip(tmp_path, monkeypatch):
     assert bb.ai_settings_path().is_relative_to(tmp_path)
 
 
+def test_ai_settings_hold_the_defaults_of_a_scan(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    s = bb.load_ai_settings()
+    assert ([s[k] for k in ("look_for", "prompt", "frames", "step", "effect", "workers")]
+            == ["Faces", "", "video", "1", "blur", "4"])
+    bb.save_ai_settings({**s, "look_for": "Number plates", "frames": "frame", "step": "2.5",
+                         "effect": "black", "workers": "2"})
+    s = bb.load_ai_settings()
+    assert ([s[k] for k in ("look_for", "frames", "step", "effect", "workers")]
+            == ["Number plates", "frame", "2.5", "black", "2"])
+    assert bb.ai_prompt(s) == bb.AI_PRESETS["Number plates"]  # no prompt of its own
+    assert bb.ai_prompt({**s, "prompt": "Every cat"}) == "Every cat"
+
+
+def test_ai_settings_out_of_range_fall_back_to_the_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    bb.ai_settings_path().parent.mkdir(parents=True)
+    for workers in ("0", "x", "17"):
+        bb.ai_settings_path().write_text(json.dumps({
+            "look_for": "Cats", "frames": "some", "step": "-1", "effect": "glow",
+            "workers": workers}), encoding="utf-8")
+        s = bb.load_ai_settings()
+        for k in ("look_for", "frames", "step", "effect", "workers"):
+            assert s[k] == bb.AI_DEFAULTS[k]
+
+
 def test_ai_settings_keep_each_provider_key_apart(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
@@ -544,7 +572,8 @@ def test_only_the_latest_ffmpeg_renders(monkeypatch, line, ok):
 
 
 @pytest.mark.media
-def test_a_local_server_gets_several_requests_at_a_time(media, monkeypatch):
+@pytest.mark.parametrize("workers", ["4", "2"])
+def test_a_local_server_gets_several_requests_at_a_time(media, monkeypatch, workers):
     """Ollama on a laptop GPU answered 4 requests at a time in 1.1 s a
     frame, one at a time in 3 s."""
     import threading
@@ -562,9 +591,9 @@ def test_a_local_server_gets_several_requests_at_a_time(media, monkeypatch):
     monkeypatch.setattr(bb, "detect", slow)
     info = bb.probe(media["mp4"])
     assert bb.ai_is_local(bb.AI_DEFAULTS["url"])
-    bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [0.0, 0.5, 1.0, 1.5],
-                  0.5, threading.Event(), lambda pct: None)
-    assert peak[0] == bb.AI_WORKERS > 1
+    bb.scan_video(media["mp4"], info, "faces", {**bb.AI_DEFAULTS, "workers": workers},
+                  [0.0, 0.5, 1.0, 1.5], 0.5, threading.Event(), lambda pct: None)
+    assert peak[0] == int(workers)
 
 
 @pytest.mark.parametrize("url, local", [("http://localhost:11434/v1", True),
@@ -579,5 +608,6 @@ def test_a_local_request_waits_for_those_queued_before_it(monkeypatch, url, loca
         raise OSError("refused")
     monkeypatch.setattr(bb.urllib.request, "urlopen", urlopen)
     with pytest.raises(RuntimeError):
-        bb.detect(Image.new("RGB", (64, 64)), "faces", {**bb.AI_DEFAULTS, "url": url})
-    assert seen == [120 * bb.AI_WORKERS if local else 120]
+        bb.detect(Image.new("RGB", (64, 64)), "faces",
+                  {**bb.AI_DEFAULTS, "url": url, "workers": "3"})
+    assert seen == [120 * 3 if local else 120]

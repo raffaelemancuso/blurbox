@@ -772,8 +772,27 @@ AI_INSTRUCTION = (
 # x-first bbox_2d, and asked for the other order a model may still use its own
 AI_BOX_Y_FIRST = '"box_2d": [ymin, xmin, ymax, xmax]'
 AI_BOX_X_FIRST = '"bbox_2d": [x1, y1, x2, y2]'
+AI_MAX_WORKERS = 16
 AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
-               "model": "qwen3-vl:4b-instruct", "key": ""}
+               "model": "qwen3-vl:4b-instruct", "key": "",
+               # Where Find areas starts; prompt "" stands for look_for's preset
+               "look_for": "Faces", "prompt": "", "frames": "video", "step": "1",
+               "effect": "blur", "workers": str(AI_WORKERS)}
+
+
+def ai_prompt(s: dict) -> str:
+    """The prompt of the settings `s`: their own, or their preset's."""
+    return s["prompt"] or AI_PRESETS[s["look_for"]]
+
+
+def ai_value_ok(k: str, v: str) -> bool:
+    """Whether `v` can be the AI setting `k`."""
+    try:
+        return {"look_for": lambda: v in AI_PRESETS, "frames": lambda: v in ("video", "frame"),
+                "effect": lambda: v in MODES, "step": lambda: 0 < float(v) < math.inf,
+                "workers": lambda: 1 <= int(v) <= AI_MAX_WORKERS}.get(k, lambda: True)()
+    except ValueError:
+        return False
 
 
 def ai_is_local(url: str) -> bool:
@@ -830,6 +849,7 @@ def load_ai_settings() -> dict:
     except (OSError, ValueError, TypeError, AttributeError):
         saved, keys = {}, {}
     s = {k: str(saved.get(k, v)) for k, v in AI_DEFAULTS.items() if k != "key"}
+    s = {k: v if ai_value_ok(k, v) else AI_DEFAULTS[k] for k, v in s.items()}
     return {**s, "key": keys.get(s["provider"], ""), "keys": keys}
 
 
@@ -851,7 +871,7 @@ def detect(img: Image.Image, prompt: str, s: dict) -> list["Rect"]:
     describes in `img`, through an OpenAI-compatible chat API."""
     # A local server may answer the requests sent at once one after the
     # other: the last waits for all the others before its own answer
-    timeout = 120 * AI_WORKERS if ai_is_local(s["url"]) else 120
+    timeout = 120 * int(s.get("workers") or AI_WORKERS) if ai_is_local(s["url"]) else 120
     small = img.convert("RGB")
     small.thumbnail((AI_IMAGE_PX, AI_IMAGE_PX))
     buf = io.BytesIO()
@@ -999,7 +1019,7 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
     its boxes into areas, each with its time range (None when `step` is None:
     one frame, so always on). Stops early once `cancel` is set; `progress`
     gets the percentage done."""
-    workers = AI_WORKERS
+    workers = int(s.get("workers") or AI_WORKERS)
     samples = []
     reader = FrameReader(video, info)
     try:
@@ -1432,43 +1452,36 @@ class FfmpegWindow(tk.Toplevel):
         self.note.config(text="Copied.")
 
 
-class AiWindow(tk.Toplevel):
-    """Find areas with a vision model: what to look for (a preset prompt,
-    editable), which frames, which model, and the effect of the new areas."""
+def grid_rows(body: tk.Widget):
+    """A function that puts a label and a widget on the next row of `body`;
+    a label of None leaves the label column empty."""
+    r = [0]
 
-    def __init__(self, app: "App"):
-        super().__init__(app.root)
-        self.app = app
-        self.title("Find areas with AI")
-        self.transient(app.root)
-        s = load_ai_settings()
-        self.preset = tk.StringVar(value=next(iter(AI_PRESETS)))
-        self.whole = tk.BooleanVar(value=True)
-        self.step = tk.StringVar(value="1")
-        self.provider = tk.StringVar(value=s["provider"])
-        self.url = tk.StringVar(value=s["url"])
-        self.model = tk.StringVar(value=s["model"])
-        self.key = tk.StringVar(value=s["key"])
-        self.keys = dict(s["keys"])  # by provider: the field shows one at a time
-        self.key_of = s["provider"]  # whose key the field shows
-        self.mode = tk.StringVar(value=MODES["blur"])
+    def row(label: str | None, widget: tk.Widget, **grid):
+        if label is not None:
+            tb.Label(body, text=label).grid(row=r[0], column=0, sticky="nw", padx=(0, 10),
+                                            pady=4)
+        widget.grid(**{"row": r[0], "column": 1, "sticky": "ew", "pady": 4, **grid})
+        r[0] += 1
+    return row
 
-        body = tb.Frame(self, padding=14)
-        body.pack(fill="both", expand=True)
-        body.columnconfigure(1, weight=1)
 
-        def row(r, label, widget, **grid):
-            tb.Label(body, text=label).grid(row=r, column=0, sticky="nw", padx=(0, 10), pady=4)
-            widget.grid(row=r, column=1, sticky="ew", pady=4, **grid)
+class ScanChoices(tk.Toplevel):
+    """What to look for, which frames and the effect: chosen for one scan in
+    Find areas, and as the defaults of every scan in AI settings."""
 
+    def _scan_rows(self, body: tk.Widget, row, s: dict):
+        self.preset = tk.StringVar(value=s["look_for"])
+        self.whole = tk.BooleanVar(value=s["frames"] == "video")
+        self.step = tk.StringVar(value=s["step"])
+        self.mode = tk.StringVar(value=MODES[s["effect"]])
         box = tb.Combobox(body, textvariable=self.preset, values=list(AI_PRESETS),
                           state="readonly")
         box.bind("<<ComboboxSelected>>", lambda e: self._preset_chosen())
-        row(0, "Look for", box)
+        row("Look for", box)
         self.prompt = tb.Text(body, height=4, width=56, wrap="word")
-        row(1, "Prompt", self.prompt)
-        self._preset_chosen()
-
+        self.prompt.insert("1.0", ai_prompt(s))
+        row("Prompt", self.prompt)
         scope = tb.Frame(body)
         tb.Radiobutton(scope, text="Current frame", variable=self.whole,
                        value=False).pack(side="left")
@@ -1476,36 +1489,81 @@ class AiWindow(tk.Toplevel):
                        value=True).pack(side="left", padx=(14, 4))
         tb.Entry(scope, textvariable=self.step, width=5).pack(side="left")
         tb.Label(scope, text="s").pack(side="left", padx=(4, 0))
-        row(2, "Frames", scope)
-
-        tb.Separator(body).grid(row=3, column=0, columnspan=2, sticky="ew", pady=8)
-        box = tb.Combobox(body, textvariable=self.provider, values=list(AI_PROVIDERS),
-                          state="readonly")
-        box.bind("<<ComboboxSelected>>", lambda e: self._provider_chosen())
-        row(4, "Provider", box)
-        row(5, "API URL", tb.Entry(body, textvariable=self.url))
-        row(6, "Model", tb.Entry(body, textvariable=self.model))
-        row(7, "API key", tb.Entry(body, textvariable=self.key, show="•"))
-        self.where = tb.Label(body, bootstyle="secondary", wraplength=440, justify="left")
-        self.where.grid(row=8, column=1, sticky="w")
-        self.url.trace_add("write", lambda *_: self._show_where())
-        self._show_where()
-
-        tb.Separator(body).grid(row=9, column=0, columnspan=2, sticky="ew", pady=8)
-        row(10, "Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
-                                      state="readonly", width=14))
-
-        buttons = tb.Frame(body)
-        buttons.grid(row=11, column=0, columnspan=2, sticky="e", pady=(12, 0))
-        tb.Button(buttons, text="Close", bootstyle="secondary",
-                  command=self.destroy).pack(side="right")
-        tb.Button(buttons, text="Find areas", icon="stars", bootstyle="primary",
-                  command=self._find).pack(side="right", padx=(0, 6))
-        self.bind("<Escape>", lambda e: self.destroy())
+        row("Frames", scope)
+        row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
+                                  state="readonly", width=14), sticky="w")
 
     def _preset_chosen(self):
         self.prompt.delete("1.0", "end")
         self.prompt.insert("1.0", AI_PRESETS[self.preset.get()])
+
+    def _scan_values(self) -> dict:
+        """The choices, as AI settings. Raises ValueError saying what is wrong."""
+        prompt = self.prompt.get("1.0", "end").strip()
+        if not prompt:
+            raise ValueError("Fill in the prompt.")
+        step = self.step.get().strip()
+        if not ai_value_ok("step", step):
+            if self.whole.get():
+                raise ValueError("The step must be a number of seconds above 0.")
+            step = AI_DEFAULTS["step"]
+        return {"look_for": self.preset.get(),
+                "prompt": "" if prompt == AI_PRESETS[self.preset.get()] else prompt,
+                "frames": "video" if self.whole.get() else "frame", "step": step,
+                "effect": next(k for k, v in MODES.items() if v == self.mode.get())}
+
+
+class AiSettingsWindow(ScanChoices):
+    """AI > Settings: the model, and where Find areas starts. Kept per user
+    in ai.json, and used by the command line too."""
+
+    def __init__(self, app: "App", on_save=lambda: None):
+        super().__init__(app.root)
+        self.on_save = on_save
+        self.title("AI settings")
+        self.transient(app.root)
+        s = load_ai_settings()
+        self.provider = tk.StringVar(value=s["provider"])
+        self.url = tk.StringVar(value=s["url"])
+        self.model = tk.StringVar(value=s["model"])
+        self.key = tk.StringVar(value=s["key"])
+        self.keys = dict(s["keys"])  # by provider: the field shows one at a time
+        self.key_of = s["provider"]  # whose key the field shows
+        self.workers = tk.StringVar(value=s["workers"])
+
+        body = tb.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        row = grid_rows(body)
+        box = tb.Combobox(body, textvariable=self.provider, values=list(AI_PROVIDERS),
+                          state="readonly")
+        box.bind("<<ComboboxSelected>>", lambda e: self._provider_chosen())
+        row("Provider", box)
+        row("API URL", tb.Entry(body, textvariable=self.url))
+        row("Model", tb.Entry(body, textvariable=self.model))
+        row("API key", tb.Entry(body, textvariable=self.key, show="•"))
+        self.where = tb.Label(body, bootstyle="secondary", wraplength=440, justify="left")
+        row(None, self.where, sticky="w")
+        self.url.trace_add("write", lambda *_: self._show_where())
+        self._show_where()
+        spin = tb.Spinbox(body, from_=1, to=AI_MAX_WORKERS, width=4, textvariable=self.workers)
+        row("Requests at a time", spin, sticky="w")
+        tb.ToolTip(spin, text="Frames sent to the model at once. Ollama answers several "
+                              "together, faster than one by one; fewer if a model on this PC "
+                              "runs out of memory, or a provider limits the requests")
+
+        row(None, tb.Separator(body), column=0, columnspan=2, pady=8)
+        row(None, tb.Label(body, text="Find areas starts from these:", bootstyle="secondary"),
+            column=0, columnspan=2, sticky="w")
+        self._scan_rows(body, row, s)
+
+        buttons = tb.Frame(body)
+        row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        tb.Button(buttons, text="Cancel", bootstyle="secondary",
+                  command=self.destroy).pack(side="right")
+        tb.Button(buttons, text="Save", bootstyle="primary",
+                  command=self._save).pack(side="right", padx=(0, 6))
+        self.bind("<Escape>", lambda e: self.destroy())
 
     def _provider_chosen(self):
         url = AI_PROVIDERS[self.provider.get()][0]
@@ -1523,29 +1581,76 @@ class AiWindow(tk.Toplevel):
             else "The frames are sent to this provider's servers. For private videos, "
                  "use Ollama or LM Studio, which run on this PC."))
 
-    def _find(self):
-        prompt = self.prompt.get("1.0", "end").strip()
+    def _save(self):
         s = {"provider": self.provider.get(), "url": self.url.get().strip(),
              "model": self.model.get().strip(), "key": self.key.get().strip(),
-             "keys": self.keys}
+             "keys": self.keys, "workers": self.workers.get().strip()}
         try:
-            step = float(self.step.get()) if self.whole.get() else None
-            if step is not None and step <= 0:
-                raise ValueError
-        except ValueError:
-            messagebox.showerror("Find areas", "The step must be a number of seconds above 0.")
-            return
-        if not (prompt and s["url"] and s["model"]):
-            messagebox.showerror("Find areas", "Fill in the prompt, the API URL and the model.")
-            return
-        try:
+            s.update(self._scan_values())
+            if not (s["url"] and s["model"]):
+                raise ValueError("Fill in the API URL and the model.")
+            if not ai_value_ok("workers", s["workers"]):
+                raise ValueError(f"Requests at a time: a whole number from 1 to {AI_MAX_WORKERS}.")
             save_ai_settings(s)
-        except OSError:
-            pass  # not worth stopping the scan: the settings are only a convenience
-        mode = next(k for k, v in MODES.items() if v == self.mode.get())
+        except (ValueError, OSError) as e:
+            messagebox.showerror("AI settings", str(e))
+            return
         self.destroy()
-        self.app.start_scan(prompt, s, step, mode)
+        self.on_save()
 
+
+class AiWindow(ScanChoices):
+    """Find areas with a vision model: what to look for, which frames and the
+    effect, starting from AI settings, which also hold the model."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Find areas with AI")
+        self.transient(app.root)
+        body = tb.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        row = grid_rows(body)
+        self._scan_rows(body, row, load_ai_settings())
+        row(None, tb.Separator(body), column=0, columnspan=2, pady=8)
+        model = tb.Frame(body)
+        self.model_text = tb.Label(model, bootstyle="secondary", wraplength=360, justify="left")
+        self.model_text.pack(side="left", fill="x", expand=True)
+        tb.Button(model, text="Settings…", bootstyle="secondary-outline",
+                  command=lambda: AiSettingsWindow(self.app, self._show_model)).pack(
+            side="right", padx=(10, 0))
+        row("Model", model)
+        self._show_model()
+
+        buttons = tb.Frame(body)
+        row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        tb.Button(buttons, text="Close", bootstyle="secondary",
+                  command=self.destroy).pack(side="right")
+        tb.Button(buttons, text="Find areas", icon="stars", bootstyle="primary",
+                  command=self._find).pack(side="right", padx=(0, 6))
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _show_model(self):
+        if not self.winfo_exists():
+            return
+        s = load_ai_settings()
+        where = ("the frames stay on this PC" if ai_is_local(s["url"]) else
+                 f"the frames are sent to {urllib.parse.urlsplit(s['url']).hostname}")
+        self.model_text.config(text=f"{s['model']} on {s['provider']}: {where}.")
+
+    def _find(self):
+        s = load_ai_settings()
+        try:
+            choice = self._scan_values()
+            if not (s["url"] and s["model"]):
+                raise ValueError("Choose a model in AI settings first.")
+        except ValueError as e:
+            messagebox.showerror("Find areas", str(e))
+            return
+        step = float(choice["step"]) if choice["frames"] == "video" else None
+        self.destroy()
+        self.app.start_scan(ai_prompt({**s, **choice}), s, step, choice["effect"])
 
 class App:
     def __init__(self, root: tk.Tk, path: str | None = None):
@@ -1868,6 +1973,7 @@ class App:
         menu.add_cascade(label="View", menu=view)
         ai = tb.Menu(menu, tearoff=False)
         ai.add_command(label="Find areas…", command=self.find_areas)
+        ai.add_command(label="Settings…", command=lambda: AiSettingsWindow(self))
         menu.add_cascade(label="AI", menu=ai)
         tools = tb.Menu(menu, tearoff=False)
         tools.add_command(label="ffmpeg…", command=self.show_ffmpeg)
@@ -2910,7 +3016,7 @@ def _cli_settings(parser: argparse.ArgumentParser, a: argparse.Namespace) -> dic
 
 def _cli_find(parser, a, video: Path, info: VideoInfo, s: dict) -> list[Area]:
     """Ask the model what to cover in `video`; the areas, maybe none."""
-    prompt = a.prompt or AI_PRESETS[LOOK_FOR[a.look_for or "faces"]]
+    prompt = a.prompt or (AI_PRESETS[LOOK_FOR[a.look_for]] if a.look_for else ai_prompt(s))
     if a.at is not None:
         try:
             at = parse_time(a.at)
@@ -2920,13 +3026,14 @@ def _cli_find(parser, a, video: Path, info: VideoInfo, s: dict) -> list[Area]:
             parser.error(f"--at {a.at} is past the end of the video ({fmt_time(info.duration)})")
         times, step = [at], None
     else:
-        step = a.every or 1.0
+        step = a.every or float(s["step"])
         times = scan_times(info.duration, step)
     where = ("on this PC" if ai_is_local(s["url"])
              else f"the frames go to {urllib.parse.urlsplit(s['url']).hostname}")
     _say(f"Asking {s['model']} about {len(times)} frame{'s' * (len(times) != 1)} ({where})")
     found = scan_video(video, info, prompt, s, times, step, threading.Event(), _progress("Frames"))
-    return [Area(*rect, a.effect, ranges=[rng] if rng else []) for rect, rng in found]
+    return [Area(*rect, a.effect or s["effect"], ranges=[rng] if rng else [])
+            for rect, rng in found]
 
 
 def cli(argv: list[str]) -> int:
@@ -2955,17 +3062,20 @@ def cli(argv: list[str]) -> int:
                              "many times faster, bigger files")
     for p in (find, render):
         what = p.add_mutually_exclusive_group()
-        what.add_argument("--look-for", choices=LOOK_FOR, help="what to cover (default: faces)")
+        what.add_argument("--look-for", choices=LOOK_FOR,
+                          help="what to cover (default: as in AI > Settings, at first faces)")
         what.add_argument("--prompt", help="what to cover, in your own words")
         when = p.add_mutually_exclusive_group()
         when.add_argument("--every", type=float, metavar="S",
-                          help="ask about one frame every S seconds (default: 1)")
+                          help="ask about one frame every S seconds "
+                               "(default: as in AI > Settings, at first 1)")
         when.add_argument("--at", metavar="TIME",
                           help="ask about the frame at TIME only (s or m:ss); its areas stay on")
-        p.add_argument("--effect", choices=["blur", "pixelate", "black"], default="blur",
-                       help="how the areas found are covered (default: blur)")
+        p.add_argument("--effect", choices=list(MODES),
+                       help="how the areas found are covered "
+                            "(default: as in AI > Settings, at first blur)")
         p.add_argument("--provider", choices=CLI_PROVIDERS,
-                       help="where the model runs (default: as last chosen in the window)")
+                       help="where the model runs (default: as in AI > Settings)")
         p.add_argument("--url", help="the API URL, for --provider other")
         p.add_argument("--model", help="the model's name")
         p.add_argument("--key", help="the API key (default: the one saved for the provider)")

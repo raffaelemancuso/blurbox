@@ -1,6 +1,7 @@
 """The command line, blurbox find and blurbox render, with a fake model that
 finds one box in every frame. Needs ffmpeg for the test videos."""
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -99,6 +100,18 @@ def test_cli_provider_switch_takes_its_own_url_and_key(video, asked):
     assert (s["provider"], s["model"], s["key"]) == ("OpenAI", "gpt-x", "sk-o")
     assert run("find", video, "--force", "--provider", "ollama") == 0
     assert asked[-1][1]["model"] == bb.AI_DEFAULTS["model"]
+
+
+def test_cli_scans_with_the_saved_defaults(video, asked):
+    bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates", "step": "2",
+                         "effect": "black"})
+    assert run("find", video) == 0
+    assert len(asked) == 2 and "plate" in asked[0][0].lower()  # 3 s, a frame every 2 s
+    data = json.loads((video.parent / "clip.blurbox").read_text(encoding="utf-8"))
+    assert {a["effect"] for a in data["areas"]} == {"black"}
+    assert run("find", video, "--force", "--look-for", "faces", "--every", "1",
+               "--effect", "blur") == 0
+    assert len(asked) == 2 + 3 and "face" in asked[-1][0].lower()
 
 
 def test_a_new_url_gets_no_saved_key(video, asked, capsys):

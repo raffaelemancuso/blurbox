@@ -622,13 +622,73 @@ def test_scan_error_and_cancel_add_nothing(app, dialogs, monkeypatch):
     assert app.areas == [] and "Cancelled" in app.status.get()
 
 
-def test_ai_window_fills_prompt_and_url(app, monkeypatch, tmp_path):
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+def test_find_areas_starts_from_the_ai_settings(app):
+    bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates",
+                         "frames": "frame", "step": "2", "effect": "pixelate"})
+    w = bb.AiWindow(app)
+    assert w.preset.get() == "Number plates" and "plate" in w.prompt.get("1.0", "end").lower()
+    assert (w.whole.get(), w.step.get(), w.mode.get()) == (False, "2", bb.MODES["pixelate"])
+    w.preset.set("Faces")
+    w._preset_chosen()
+    assert "face" in w.prompt.get("1.0", "end").lower()
+    w.destroy()
+
+
+def test_find_areas_asks_the_saved_model_and_changes_no_setting(app, monkeypatch):
+    bb.save_ai_settings({**bb.load_ai_settings(), "provider": "OpenAI",
+                         "url": "https://api.openai.com/v1", "model": "gpt-x", "key": "sk-o"})
+    before = bb.ai_settings_path().read_bytes()
+    seen = []
+    monkeypatch.setattr(app, "start_scan", lambda *a: seen.append(a))
     w = bb.AiWindow(app)
     w.preset.set("Number plates")
     w._preset_chosen()
-    assert "plate" in w.prompt.get("1.0", "end").lower()
+    w.mode.set(bb.MODES["black"])
+    w._find()
+    prompt, s, step, mode = seen[0]
+    assert "plate" in prompt.lower()
+    assert (s["model"], s["key"], step, mode) == ("gpt-x", "sk-o", 1.0, "black")
+    assert bb.ai_settings_path().read_bytes() == before
+
+
+def test_ai_settings_window_saves_the_defaults(app, dialogs):
+    w = bb.AiSettingsWindow(app)
+    w.model.set("qwen3-vl:8b-instruct")
+    w.preset.set("Screens and documents")
+    w._preset_chosen()
+    w.whole.set(False)
+    w.step.set("3")
+    w.mode.set(bb.MODES["black"])
+    w.workers.set("2")
+    w._save()
+    s = bb.load_ai_settings()
+    assert ([s[k] for k in ("model", "look_for", "prompt", "frames", "step", "effect", "workers")]
+            == ["qwen3-vl:8b-instruct", "Screens and documents", "", "frame", "3", "black", "2"])
+    assert not w.winfo_exists() and dialogs["errors"] == []
+
+
+def test_ai_settings_window_keeps_a_prompt_of_ones_own(app, dialogs):
+    w = bb.AiSettingsWindow(app)
+    w.prompt.delete("1.0", "end")
+    w.prompt.insert("1.0", "Every cat")
+    w._save()
+    assert bb.ai_prompt(bb.load_ai_settings()) == "Every cat"
+    assert "Every cat" in bb.AiWindow(app).prompt.get("1.0", "end")
+
+
+@pytest.mark.parametrize("field, value", [("workers", "0"), ("workers", "x"), ("step", "-1"),
+                                          ("model", " ")])
+def test_ai_settings_window_refuses_what_cannot_work(app, dialogs, field, value):
+    w = bb.AiSettingsWindow(app)
+    getattr(w, field).set(value)
+    w._save()
+    assert w.winfo_exists() and dialogs["errors"]
+    assert not bb.ai_settings_path().exists()
+    w.destroy()
+
+
+def test_ai_settings_window_fills_the_url_of_a_provider(app):
+    w = bb.AiSettingsWindow(app)
     w.provider.set("OpenRouter")
     w._provider_chosen()
     assert w.url.get() == "https://openrouter.ai/api/v1"
@@ -639,11 +699,9 @@ def test_ai_window_fills_prompt_and_url(app, monkeypatch, tmp_path):
     w.destroy()
 
 
-def test_ai_window_swaps_the_key_with_the_provider(app, monkeypatch, tmp_path):
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+def test_ai_settings_window_swaps_the_key_with_the_provider(app):
     bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "key": "sk-o"})
-    w = bb.AiWindow(app)
+    w = bb.AiSettingsWindow(app)
     assert w.key.get() == "sk-o"
     for provider, key in (("Mistral", ""), ("OpenAI", "sk-o"), ("Mistral", "sk-m")):
         if provider == "OpenAI":

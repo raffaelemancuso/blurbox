@@ -147,6 +147,11 @@ what to hide, and adds an area for each thing it finds:
   the frame on screen only, the areas are on all the time.
 - **Effect**: blur by default, and each area can be changed afterwards.
 
+The window starts from the defaults set in **AI → Settings…**, which also
+holds the model (below) and how many frames go to it at once; its
+**Settings…** button opens them too. What you change in Find areas holds
+for that scan only.
+
 The areas are a first draft. Check them with Show effect, then move,
 resize or delete them as usual. A small model can miss an object or draw a
 loose box. Something that moves fast between two sampled frames can slip
@@ -155,7 +160,7 @@ out of its area, so use a shorter step for fast movement.
 ### Models and privacy
 
 Any service with an OpenAI-compatible chat API that accepts images works.
-Pick it in Provider, which fills in the API URL:
+Pick it in Provider, in AI → Settings…, which fills in the API URL:
 
 | Provider | Where the frames go |
 |---|---|
@@ -171,15 +176,16 @@ its terms. To keep the frames on your PC, install
 ollama pull qwen3-vl:4b-instruct   # about 3 GB; qwen3-vl:8b-instruct draws tighter boxes
 ```
 
-blurbox sends four frames at a time, and Ollama answers them together: on a
+blurbox sends four frames at a time (Requests at a time, in the settings),
+and Ollama answers them together: on a
 laptop GPU (RTX 4050) `qwen3-vl:4b-instruct` takes about 1.1 s a frame so,
 against 3 s one at a time, or about 20 seconds for a 30-second video at one
 frame every 2 s. Use the `-instruct` models. Ollama's plain `qwen3-vl` tags
 reason before they answer, and take about ten times longer.
 
-Provider, URL and model are remembered for the next time in
-`%APPDATA%\blurbox\ai.json` on Windows and `~/.config/blurbox/ai.json` on
-Linux (readable only by you), never in project files. So is the API key of
+The AI settings are kept in `%APPDATA%\blurbox\ai.json` on Windows and
+`~/.config/blurbox/ai.json` on Linux (readable only by you), never in
+project files. So is the API key of
 each provider: choosing a provider brings back its own key, and a key is never
 sent to another provider. With the key field empty, the provider's usual
 environment variable is used, and only with the provider's own URL:
@@ -197,20 +203,22 @@ blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
 ```
 
 `find` writes a project, which `render` renders and the window opens: open it
-there to check the areas before rendering. It takes:
+there to check the areas before rendering. Each option left out takes its
+value from AI → Settings in the window:
 
 - `--look-for faces|personal-data|number-plates|screens`, or `--prompt "..."`
-  in your own words; faces by default.
-- `--every S` (one frame every S seconds; 1 by default) or `--at TIME` (that
+  in your own words; at first, faces.
+- `--every S` (one frame every S seconds; at first 1) or `--at TIME` (that
   frame only, as `75.5` or `1:15.5`; its areas stay on all the time).
-- `--effect blur|pixelate|black`; blur by default.
+- `--effect blur|pixelate|black`; at first, blur.
 - `--provider ollama|lmstudio|gemini|openai|anthropic|openrouter|mistral|groq|other`,
-  `--url`, `--model` and `--key`; by default, the ones last used in the
-  window. Another provider brings its own URL and saved key, and needs
-  `--model` (Ollama has a default one).
+  `--url`, `--model` and `--key`. Another provider brings its own URL and
+  saved key, and needs `--model` (Ollama has a default one).
 
 `render` writes next to the video unless `-o` says where, `--quality`
-sets the CRF, and `--gpu` encodes on the graphics card (see Output). A video given to `render` takes the same options as `find`.
+sets the CRF, and `--gpu` encodes on the graphics card (see Output). A
+video given to `render` takes the same options as `find`, but needs
+`--look-for` or `--prompt`.
 Neither command replaces an existing file without `--force`. Progress goes to
 the error output; `blurbox find --help` and `blurbox render --help` list
 every option.
