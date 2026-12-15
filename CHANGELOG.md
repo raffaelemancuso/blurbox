@@ -5,6 +5,7 @@ What changed in each version. On a release, the version's section becomes the no
 ## Unreleased
 
 **New**
+- While Find areas runs, the boxes of the frames answered so far show on the frame, with the effect chosen and a cyan outline, so you can look at them before the scan ends; its areas take their place at the end
 - A "?" beside Follow moving objects, Moving areas and Follow them at every frame, in AI → Settings and in Find areas, explains each switch on hover
 - Test speed, in AI → Settings: asks the model as filled in about a few frames of the open video, and says how long a frame takes and about how long Find areas would take on the whole video
 - A button and the Home key go back to the start of the video

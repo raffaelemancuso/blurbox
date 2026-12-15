@@ -1470,13 +1470,14 @@ def scan_times(duration: float, step: float) -> list[float]:
 
 
 def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list[float],
-               step: float | None, cancel: threading.Event,
-               progress) -> list[tuple[Rect, tuple[float, float] | None, list]]:
+               step: float | None, cancel: threading.Event, progress,
+               found=None) -> list[tuple[Rect, tuple[float, float] | None, list]]:
     """Ask the model in the settings `s` about the frames at `times` and turn
     its boxes into areas, each with its time range (None when `step` is None:
     one frame, so always on). Stops early once `cancel` is set; `progress`
-    gets the percentage done. With moving areas and tracking on, each moving
-    area is then followed frame by frame between the frames asked about."""
+    gets the percentage done, and `found`, if given, the time and boxes of
+    each frame as its answer comes. With moving areas and tracking on, each
+    moving area is then followed frame by frame between the frames asked about."""
     workers = int(s.get("workers") or AI_WORKERS)
     moving = step is not None and s.get("moving", AI_DEFAULTS["moving"]) == "on"
     track = moving and s.get("track", AI_DEFAULTS["track"]) == "on"
@@ -1490,12 +1491,14 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
                 if cancel.is_set():
                     break
                 frames = [f for t in times[i:i + workers] if (f := reader.get(t))]
-                jobs = [pool.submit(detect, img, prompt, s) for img, _ in frames]
+                jobs = {pool.submit(detect, img, prompt, s): t for img, t in frames}
                 # Each answer moves the bar: a server that answers one request at
                 # a time (Ollama by default) takes a whole batch's time otherwise
-                for k, _ in enumerate(as_completed(jobs), start=1):
+                for k, job in enumerate(as_completed(jobs), start=1):
+                    if found:
+                        found(jobs[job], job.result())
                     progress(min(share, (i + k) / len(times) * share))
-                samples += [(t, job.result()) for (_, t), job in zip(frames, jobs)]
+                samples += [(t, job.result()) for job, t in jobs.items()]
                 progress(min(share, (i + workers) / len(times) * share))
     finally:
         reader.close()
@@ -2412,6 +2415,8 @@ class App:
         self.scan_cancel: threading.Event | None = None  # set while an AI scan runs
         self.working = False  # a render or an AI scan runs (see _set_busy)
         self.scan_mode = "blur"  # effect of the areas the running scan adds
+        self.scan_boxes: list[tuple[float, Rect]] = []  # its answers so far: (time, box)
+        self.scan_step: float | None = None
         self.events: queue.Queue = queue.Queue()
         self.worker = FrameWorker(self.events)
         self.worker.start()
@@ -3038,6 +3043,17 @@ class App:
             rect = a.clipped(self.info.width, self.info.height, t)
             if rect and a.active(t, pad):
                 items.append((a, rect))
+        return items + self._scan_items(t)
+
+    def _scan_items(self, t: float) -> list[tuple[Area, tuple[int, int, int, int]]]:
+        """The boxes the running scan has had so far, as a preview until its
+        areas come: each from half a step before its frame to half after."""
+        near = (self.scan_step or 0) / 2 + 0.5 / self.info.fps
+        items = []
+        for when, box in self.scan_boxes:
+            a = Area(*box, self.scan_mode)
+            if abs(when - t) <= near and (rect := a.clipped(self.info.width, self.info.height)):
+                items.append((a, rect))
         return items
 
     def render_canvas(self):
@@ -3164,6 +3180,12 @@ class App:
                                (c[2], c[3]), (mx, c[3]), (c[0], c[3]), (c[0], my)]:
                     self.canvas.create_rectangle(hx - 4, hy - 4, hx + 4, hy + 4, fill="white",
                                                  outline="black", tags="rect")
+        for _, (x, y, w, h) in self._scan_items(t) if self.outlines.get() else []:
+            c = [self.offx + x * self.scale, self.offy + y * self.scale,
+                 self.offx + (x + w) * self.scale, self.offy + (y + h) * self.scale]
+            # Cyan: what the model has found so far, until the scan's areas come
+            self.canvas.create_rectangle(*c, outline="black", width=4, tags=("rect", "scanbox"))
+            self.canvas.create_rectangle(*c, outline="#30d0ff", width=2, tags=("rect", "scanbox"))
 
     def _draw_number(self, c: list[float], text: str, color: str):
         """An area's number at the top left of its outline, on a black tag."""
@@ -3784,6 +3806,9 @@ class App:
                     self._show_progress(ev[1])
                 elif ev[0] == "done":
                     self._finished(*ev[1:])
+                elif ev[0] == "ai_boxes":
+                    self.scan_boxes += [(ev[1], box) for box in ev[2]]
+                    self.schedule_redraw()
                 elif ev[0] == "ai_done":
                     self._scan_finished(*ev[1:])
         except queue.Empty:
@@ -3892,7 +3917,8 @@ class App:
 
     def start_scan(self, prompt: str, s: dict, step: float | None, mode: str):
         """Ask the model about the frame shown (step None) or one frame every
-        `step` s; the areas are added when every answer is in."""
+        `step` s; each answer's boxes show as they come, and the areas are
+        added when every answer is in."""
         if self._refuse_while_working():
             return
         if step is None:
@@ -3900,6 +3926,7 @@ class App:
         else:
             times = scan_times(self.info.duration, step)
         self.scan_cancel, self.scan_mode = threading.Event(), mode
+        self.scan_boxes, self.scan_step = [], step
         self.progress["value"] = 0
         self.status.set(f"Asking {s['model']} about {len(times)} frame"
                         f"{'s' * (len(times) != 1)}…")
@@ -3910,7 +3937,8 @@ class App:
     def _scan(self, prompt, s, times, step, cancel: threading.Event):
         try:
             result = scan_video(self.video, self.info, prompt, s, times, step, cancel,
-                                lambda pct: self.events.put(("progress", pct)))
+                                lambda pct: self.events.put(("progress", pct)),
+                                lambda t, boxes: self.events.put(("ai_boxes", t, boxes)))
         except Exception as e:  # shown to the user; the app goes on
             result = e
         self.events.put(("ai_done", result, cancel.is_set()))
@@ -3918,6 +3946,8 @@ class App:
     def _scan_finished(self, result, cancelled: bool):
         self._set_busy(False)
         self.scan_cancel = None
+        self.scan_boxes = []  # the areas take their place
+        self.schedule_redraw()
         self.progress["value"] = 0
         if cancelled:
             self.status.set("Cancelled.")

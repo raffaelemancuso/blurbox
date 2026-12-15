@@ -99,7 +99,10 @@ since a shortcut and the file type store absolute paths.
   resize it), files, zoom, quality, GPU and Render in the toolbar, messages in the
   status bar. While Find areas or a render runs, the status bar shows how
   far it is and about how long is left, from the time spent so far, with
-  a Cancel button. The theme is light or dark as the system is; the moon
+  a Cancel button. Meanwhile the boxes of the frames answered so far show
+  on the frame, with the effect chosen and a cyan outline, each from half a
+  step before its frame to half a step after: play or move along the video
+  to look at them. When the scan ends, its areas take their place. The theme is light or dark as the system is; the moon
   button or View → Dark theme switches it. Help → Keyboard shortcuts lists
   the keys.
 - **Areas**: drag on the frame to draw the selected area, drag inside any

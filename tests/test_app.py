@@ -714,6 +714,33 @@ def test_scan_error_and_cancel_add_nothing(app, dialogs, monkeypatch):
     assert app.areas == [] and "Cancelled" in app.status.get()
 
 
+def test_scan_shows_each_frames_boxes_as_they_come(app, monkeypatch):
+    import threading
+    release, calls = threading.Event(), []
+
+    def fake(img, prompt, s):  # the first frame answers, the next waits
+        calls.append(1)
+        if len(calls) > 1:
+            release.wait(20)
+        return [(10, 10, 40, 40)]
+    monkeypatch.setattr(bb, "detect", fake)
+    app.seek(0.0)
+    wait_frame(app)
+    app.start_scan("faces", {**bb.AI_DEFAULTS, "workers": "1"}, 1.0, "pixelate")
+    end = time.time() + 10
+    while not app.canvas.find_withtag("scanbox") and time.time() < end:
+        pump(app)
+    assert app.canvas.find_withtag("scanbox")  # on the frame, before the scan ends
+    assert [(a.mode, r) for a, r in app._active_items(0.0)] == [("pixelate", (10, 10, 40, 40))]
+    assert app._active_items(2.0) == [] and app.areas == []  # only near its frame
+    release.set()
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    pump(app)
+    assert not app.canvas.find_withtag("scanbox") and len(app.areas) == 1
+
+
 def test_find_areas_starts_from_the_ai_settings(app):
     bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates",
                          "frames": "frame", "step": "2", "effect": "pixelate", "follow": "off"})
