@@ -10,11 +10,13 @@ What changed in each version. On a release, the version's section becomes the no
 
 **Fixed**
 - A render with a few hundred areas, as an AI scan can make, did not start on Windows: its command passed the length Windows allows, and the window stayed on "Rendering…" with a Cancel that did nothing. ffmpeg now reads the filtergraph from a file, and a render whose ffmpeg cannot start ends with the error
+- A render with many areas was very slow: each area had its own chain of filters, and a 23-second 1080p clip with 227 areas took about 80 minutes. Now each effect runs once a frame for all its areas, and the same clip renders in 79 seconds
 
 **Changed**
 - blurbox follows the latest ffmpeg only: rendering needs ffmpeg 9 or later, and an older one is refused with a message that names it
 - A clearer tooltip for the ffmpeg button, and one for Show effect
 - The list of areas has a scrollbar
+- Where areas with different effects overlap, black covers pixelate and pixelate covers blur, whatever the order of the areas, in the preview as in the render. A blurred area now blends with the picture around its edges, and pixelate blocks line up with the frame rather than with the area
 
 ## 0.4.1 (2026-12-15)
 

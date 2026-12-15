@@ -109,8 +109,32 @@ def vars_black(full_range: bool) -> str:
 
 def test_build_filter_single_area():
     fg = bb.build_filter([(Area(mode="blur", strength=9), (10, 20, 30, 40))], info())
-    assert fg == ("[0:v]split[b0][s0];[s0]crop=30:40:10:20,gblur=sigma=9[f0];"
-                  "[b0][f0]overlay=10:20:format=auto[o0];[o0]format=yuv420p[v]")
+    assert fg == ("[0:v]split=3[b0][e0][m0];[e0]gblur=sigma=9[f0];"
+                  "[m0]format=yuv420p,lutyuv=y=0:u=0:v=0,"
+                  "drawbox=x=10:y=20:w=30:h=40:c=white:t=fill,format=yuv420p,"
+                  "lutyuv=y='gt(val,0)*255':u='gt(val,0)*255':v='gt(val,0)*255'[k0];"
+                  "[b0][f0][k0]maskedmerge[o0];[o0]format=yuv420p[v]")
+
+
+def test_build_filter_runs_each_effect_once_whatever_the_areas():
+    items = [(Area(mode="blur", strength=5), (i, i, 10, 10)) for i in range(300)]
+    items.append((Area(mode="black"), (0, 0, 5, 5)))
+    fg = bb.build_filter(items, info())
+    assert fg.count("gblur") == 1 and fg.count("maskedmerge") == 2
+    assert fg.count("drawbox=") == 301
+
+
+def test_effects_apply_in_a_fixed_order_black_last():
+    """The order cannot depend on which areas are on, or the preview of a
+    frame (only the areas on) would stack overlapping effects differently
+    from the render (all areas). Black last: it wins where areas overlap."""
+    items = [(Area(mode=m, strength=s), (0, 0, 10, 10))
+             for m, s in [("black", 1), ("pixelate", 8), ("blur", 3), ("pixelate", 4)]]
+    fg = bb.build_filter(items, info())
+    assert (fg.index("gblur") < fg.index("pixelize=w=4") < fg.index("pixelize=w=8")
+            < fg.index("lutyuv=y=minval"))
+    assert [(m, s) for (m, s), _ in bb.effect_groups(items)] == [
+        ("blur", 3), ("pixelate", 4), ("pixelate", 8), ("black", 0)]
 
 
 def test_build_filter_ranges_with_offset_and_half_frame_pad():
@@ -123,7 +147,8 @@ def test_build_filter_ranges_with_offset_and_half_frame_pad():
 def test_build_filter_chains_areas_and_keeps_pixel_format():
     items = [(Area(mode="black"), (0, 0, 10, 10)), (Area(mode="blur"), (5, 5, 10, 10))]
     fg = bb.build_filter(items, info(pix_fmt="yuv420p10le"))
-    assert "[o0]split[b1][s1]" in fg and fg.count("overlay=") == 2
+    assert "[o0]split=3[b1][e1][m1]" in fg and fg.count("maskedmerge") == 2
+    assert "lutyuv=y='gt(val,0)*1023'" in fg  # the mask's maximum at 10 bits
     assert fg.endswith("[o1]format=yuv420p10le[v]")
     assert bb.build_filter(items, info(pix_fmt="")).endswith("null[v]")
 

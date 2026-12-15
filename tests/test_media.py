@@ -3,6 +3,7 @@ and stream by stream. Needs ffmpeg and ffprobe on PATH."""
 
 import struct
 import subprocess
+import time
 
 import av
 import pytest
@@ -241,6 +242,20 @@ def test_render_rotated_video_comes_out_upright(media, tmp_path):
     v = streams_by_type(out)[0]["video"][0]
     assert (v["width"], v["height"]) == (240, 320)
     assert not any("rotation" in s for s in v.get("side_data_list", []))
+
+
+def test_render_with_hundreds_of_areas_is_fast(media, tmp_path):
+    """One effect pass per effect, not one chain per area: with a chain per
+    area, 300 areas took minutes on this 3 s clip."""
+    src, out = media["mp4"], tmp_path / "out.mp4"
+    info = bb.probe(src)
+    areas = [Area(5 + (i * 13) % 300, 5 + (i * 7) % 220, 10, 10, "blur", 3,
+                  [(i * 0.007, i * 0.007 + 0.2)]) for i in range(300)]
+    cmd, _ = bb.render_command(src, info, areas, out, 18)
+    start = time.monotonic()
+    rc, msg = bb.run_ffmpeg(cmd, info.duration, lambda pct: None)
+    assert rc == 0, msg
+    assert time.monotonic() - start < 20
 
 
 def test_render_with_a_graph_longer_than_one_command_line(media, tmp_path):

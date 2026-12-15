@@ -399,7 +399,7 @@ def shell_command(cmd: list[str], windows: bool = sys.platform == "win32") -> st
 
 
 def effect_chain(mode: str, w: int, h: int, strength: int, full_range: bool) -> list[tuple[str, str]]:
-    """ffmpeg filters (name, args) turning a w×h crop into its covered version.
+    """ffmpeg filters (name, args) turning a w×h picture into its covered version.
     All of them work at any bit depth, so 10-bit video stays 10-bit."""
     if mode == "black":
         # lutyuv's minval is limited-range black at any bit depth
@@ -413,48 +413,84 @@ def effect_chain(mode: str, w: int, h: int, strength: int, full_range: bool) -> 
     return [("pixelize", f"w={block}:h={block}")]
 
 
-def apply_effects(img: Image.Image, items: list[tuple["Area", tuple[int, int, int, int]]]) -> Image.Image:
-    """Apply areas' effects to one frame, in order, for the on-screen preview.
-    Blur and pixelate run the render's own ffmpeg filters in-process."""
+Item = tuple["Area", tuple[int, int, int, int]]  # an area and its rectangle in the frame
+# Black last, so it wins where areas overlap
+EFFECT_ORDER = {"blur": 0, "pixelate": 1, "black": 2}
+
+
+def effect_groups(items: list[Item]) -> list[tuple[tuple[str, int], list[Item]]]:
+    """The items grouped by effect, (mode, strength), in a fixed order: by
+    mode, then strength. Not in the areas' order, which would let the preview
+    (only the areas on at a time) stack overlapping effects differently from
+    the render (every area)."""
+    groups: dict[tuple[str, int], list[Item]] = {}
+    for area, rect in items:
+        key = (area.mode, 0 if area.mode == "black" else area.strength)
+        groups.setdefault(key, []).append((area, rect))
+    return sorted(groups.items(), key=lambda g: (EFFECT_ORDER[g[0][0]], g[0][1]))
+
+
+def apply_effects(img: Image.Image, items: list[Item]) -> Image.Image:
+    """Apply areas' effects to one frame for the on-screen preview, as the
+    render does: each effect covers the whole frame, and shows through its
+    areas. Blur and pixelate run the render's own ffmpeg filters in-process."""
     out = img.convert("RGB")
-    for area, (x, y, w, h) in items:
-        if area.mode == "black":
-            out.paste((0, 0, 0), (x, y, x + w, y + h))
+    for (mode, strength), members in effect_groups(items):
+        if mode == "black":
+            for _, (x, y, w, h) in members:
+                out.paste((0, 0, 0), (x, y, x + w, y + h))
             continue
         frame = av.VideoFrame.from_image(out).reformat(format="yuv420p")
         frame.pts = 0
         graph = av.filter.Graph()
         node = graph.add_buffer(width=frame.width, height=frame.height, format="yuv420p",
                                 time_base=Fraction(1, 25))
-        chain = effect_chain(area.mode, w, h, area.strength, False)
-        for name, args in [("crop", f"{w}:{h}:{x}:{y}"), *chain, ("buffersink", None)]:
+        chain = effect_chain(mode, frame.width, frame.height, strength, False)
+        for name, args in [*chain, ("buffersink", None)]:
             nxt = graph.add(name, args)
             node.link_to(nxt)
             node = nxt
         graph.configure()
         graph.push(frame)
-        out.paste(graph.pull().to_image(), (x, y))
+        covered = graph.pull().to_image()
+        for _, (x, y, w, h) in members:
+            out.paste(covered.crop((x, y, x + w, y + h)), (x, y))
     return out
 
 
-def build_filter(items: list[tuple[Area, tuple[int, int, int, int]]], info: VideoInfo) -> str:
-    """Filtergraph whose output pad is [v]: each area in turn is cropped,
-    covered and laid back over the picture, only during its time ranges."""
+def build_filter(items: list[Item], info: VideoInfo) -> str:
+    """Filtergraph whose output pad is [v]. Each effect runs once on the
+    whole picture, and shows through a mask: black, with a white box for each
+    of its areas, drawn only during the area's time ranges. One pass per
+    effect, not per area: a chain per area copied the whole frame for each
+    area, and 227 areas took 3.4 s a frame at 1080p."""
     pad = 0.5 / info.fps  # frames exactly at a rounded start/end count as inside
+    try:
+        top = (1 << av.VideoFormat(info.pix_fmt).components[0].bits) - 1
+    except (ValueError, TypeError):
+        top = 255
+    # The mask is drawn in 8 bits (drawbox has no 10-bit), then set to exactly
+    # 0 or the maximum in the video's own format: maskedmerge then passes the
+    # pixels outside the areas through untouched, and inside shows the effect
+    to_video = f"format={info.pix_fmt}," if info.pix_fmt else ""
+    binary = ":".join(f"{c}='gt(val,0)*{top}'" for c in "yuv")
     parts, cur = [], "0:v"
-    for i, (area, (x, y, w, h)) in enumerate(items):
-        enable = ""
-        if area.ranges:
-            expr = "+".join(f"between(t,{s + info.offset - pad:.4f},{e + info.offset + pad:.4f})"
-                            for s, e in area.ranges)
-            enable = f":enable='{expr}'"
-        chain = ",".join(f"{n}={a}" for n, a in effect_chain(area.mode, w, h, area.strength,
-                                                             info.full_range))
-        # format=auto: overlay would otherwise convert 10-bit video to 8-bit
-        parts.append(f"[{cur}]split[b{i}][s{i}];[s{i}]crop={w}:{h}:{x}:{y},{chain}[f{i}];"
-                     f"[b{i}][f{i}]overlay={x}:{y}:format=auto{enable}[o{i}]")
+    for i, ((mode, strength), members) in enumerate(effect_groups(items)):
+        chain = ",".join(f"{n}={a}" for n, a in effect_chain(mode, info.width, info.height,
+                                                             strength, info.full_range))
+        boxes = []
+        for area, (x, y, w, h) in members:
+            enable = ""
+            if area.ranges:
+                expr = "+".join(f"between(t,{s + info.offset - pad:.4f},"
+                                f"{e + info.offset + pad:.4f})" for s, e in area.ranges)
+                enable = f":enable='{expr}'"
+            boxes.append(f"drawbox=x={x}:y={y}:w={w}:h={h}:c=white:t=fill{enable}")
+        parts.append(f"[{cur}]split=3[b{i}][e{i}][m{i}];[e{i}]{chain}[f{i}];"
+                     f"[m{i}]format=yuv420p,lutyuv=y=0:u=0:v=0,{','.join(boxes)},"
+                     f"{to_video}lutyuv={binary}[k{i}];[b{i}][f{i}][k{i}]maskedmerge[o{i}]")
         cur = f"o{i}"
-    # Back to the source pixel format (overlay adds an alpha plane)
+    # The source pixel format, whatever format the filters negotiated
     tail = f"format={info.pix_fmt}" if info.pix_fmt else "null"
     parts.append(f"[{cur}]{tail}[v]")
     return ";".join(parts)
