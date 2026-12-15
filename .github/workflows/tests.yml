@@ -26,10 +26,20 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: ffmpeg and a virtual display (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The latest ffmpeg release, from BtbN's static builds: Ubuntu's
+        # package is older than the 9 blurbox needs
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
+          gh release download latest --repo BtbN/FFmpeg-Builds --dir "$RUNNER_TEMP/ffmpeg" \
+            --pattern 'ffmpeg-n*-latest-linux64-gpl-[0-9]*.tar.xz'
+          tar -xJf "$(ls "$RUNNER_TEMP"/ffmpeg/*.tar.xz | sort -V | tail -1)" -C "$RUNNER_TEMP/ffmpeg"
+          echo "$(ls -d "$RUNNER_TEMP"/ffmpeg/ffmpeg-*/ | sort -V | tail -1)bin" >> "$GITHUB_PATH"
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      - run: ffmpeg -hide_banner -version
       - name: Tests (Linux, on the virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run -a uv run pytest

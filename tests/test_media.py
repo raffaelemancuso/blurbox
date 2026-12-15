@@ -241,3 +241,19 @@ def test_render_rotated_video_comes_out_upright(media, tmp_path):
     v = streams_by_type(out)[0]["video"][0]
     assert (v["width"], v["height"]) == (240, 320)
     assert not any("rotation" in s for s in v.get("side_data_list", []))
+
+
+def test_render_with_a_graph_longer_than_one_command_line(media, tmp_path):
+    """A few hundred areas make a filtergraph longer than Windows takes on a
+    command line (32767 characters): ffmpeg then reads it from a file. The
+    graph is lengthened with null filters, which cost nothing to run."""
+    src, out = media["mp4"], tmp_path / "out.mp4"
+    info = bb.probe(src)
+    cmd, _ = bb.render_command(src, info, [Area(10, 10, 40, 40, "blur", 3)], out, 18)
+    i = cmd.index("-filter_complex")
+    assert cmd[i + 1].count("[v]") == 1
+    cmd[i + 1] = cmd[i + 1].replace("[v]", ",null" * 7000 + "[v]")
+    assert len(subprocess.list2cmdline(cmd)) > 32767
+    rc, msg = bb.run_ffmpeg(cmd, info.duration, lambda pct: None)
+    assert rc == 0, msg
+    assert bb.probe(out).duration == pytest.approx(info.duration, abs=0.1)

@@ -466,3 +466,20 @@ def test_pixelate_blocks_are_the_block_size():
     out = bb.apply_effects(img, [(Area(0, 0, 100, 20, "pixelate", 8), (0, 0, 100, 20))])
     row = [out.getpixel((x, 10)) for x in range(100)]
     assert [x for x in range(1, 100) if row[x] != row[x - 1]] == list(range(8, 100, 8))
+
+
+@pytest.mark.parametrize("line, ok", [
+    ("ffmpeg version 9.0.2-full_build-www.gyan.dev", True),
+    ("ffmpeg version n9.1-2-gabc1234", True),
+    ("ffmpeg version 10.0", True),
+    # Git builds name no release: they are newer than the last one
+    ("ffmpeg version N-121000-g1234567", True),
+    ("ffmpeg version 2026-11-01-git-abc1234-full_build-www.gyan.dev", True),
+    ("ffmpeg version 8.0.1", False),
+    ("ffmpeg version 6.1.1-3ubuntu5", False),
+])
+def test_only_the_latest_ffmpeg_renders(monkeypatch, line, ok):
+    monkeypatch.setattr(bb, "ffmpeg_version", lambda: line)
+    problem = bb.ffmpeg_unsupported()
+    assert (problem is None) == ok
+    assert ok or "ffmpeg 9" in problem

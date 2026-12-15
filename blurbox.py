@@ -363,6 +363,20 @@ def ffmpeg_version() -> str:
     return (res.stdout.splitlines() or ["unknown"])[0].split(" Copyright")[0].strip()
 
 
+FFMPEG_MAJOR = 9  # blurbox follows the latest ffmpeg only: older ones are not tested
+
+
+def ffmpeg_unsupported() -> str | None:
+    """Why the ffmpeg on PATH cannot render, or None if it can. Git builds
+    ("N-121000-g...", "2026-11-01-git-...") name no release: they pass."""
+    m = re.search(r"version n?(\d+)\.", ffmpeg_version())
+    if m and int(m[1]) < FFMPEG_MAJOR:
+        return (f"blurbox needs ffmpeg {FFMPEG_MAJOR} or later to render; the ffmpeg "
+                f"on PATH is {ffmpeg_version().removeprefix('ffmpeg version ')} "
+                f"({FFMPEG}). Install the latest release and try again.")
+    return None
+
+
 # Characters that need no quoting in either shell
 _PLAIN_ARG = re.compile(r"[A-Za-z0-9_\-.:/\\=+,@%]+")
 
@@ -558,7 +572,14 @@ def run_ffmpeg(cmd: list[str], duration: float, progress,
                started=lambda proc: None) -> tuple[int, str]:
     """Run a render command, passing the percentage done to `progress` and
     the process to `started`; return ffmpeg's exit code and error output."""
-    with tempfile.TemporaryFile() as err:
+    with tempfile.TemporaryFile() as err, tempfile.TemporaryDirectory() as tmp:
+        if "-filter_complex" in cmd:
+            # From a file: a few hundred areas make a graph longer than Windows
+            # takes on a command line (32767 characters), Linux in one argument
+            i = cmd.index("-filter_complex")
+            graph = Path(tmp) / "filtergraph.txt"
+            graph.write_text(cmd[i + 1], encoding="utf-8")
+            cmd = [*cmd[:i], "-/filter_complex", str(graph), *cmd[i + 2:]]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True,
                                 creationflags=NO_WINDOW)
         started(proc)
@@ -2519,6 +2540,9 @@ class App:
         except ValueError as e:
             messagebox.showerror("Cannot render", str(e))
             return
+        if problem := ffmpeg_unsupported():
+            messagebox.showerror("Cannot render", problem)
+            return
         default = self.default_output()
         out = filedialog.asksaveasfilename(
             title="Save covered video as", initialdir=self.video.parent,
@@ -2543,8 +2567,12 @@ class App:
                          daemon=True).start()
 
     def _run_ffmpeg(self, cmd, out, duration):
-        rc, msg = run_ffmpeg(cmd, duration, lambda pct: self.events.put(("progress", pct)),
-                             lambda proc: setattr(self, "proc", proc))
+        try:
+            rc, msg = run_ffmpeg(cmd, duration,
+                                 lambda pct: self.events.put(("progress", pct)),
+                                 lambda proc: setattr(self, "proc", proc))
+        except Exception as e:  # ffmpeg never started: the window must not wait for it
+            rc, msg = -1, f"Cannot start ffmpeg: {e}"
         self.events.put(("done", rc, msg, out))
 
     def cancel(self):
@@ -2811,6 +2839,9 @@ def cli(argv: list[str]) -> int:
         parser.error(f"-o: the video must end in {', '.join(OUTPUT_SUFFIXES)}")
     if not FFMPEG or not FFPROBE:
         _say("blurbox: ffmpeg and ffprobe must be on PATH.")
+        return 1
+    if a.command == "render" and (problem := ffmpeg_unsupported()):
+        _say(f"blurbox: {problem}")
         return 1
 
     project = a.command == "render" and a.input.suffix.lower() == ".json"

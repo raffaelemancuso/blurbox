@@ -178,6 +178,12 @@ def test_ctrl_c_during_a_render_leaves_no_output(video, monkeypatch):
     assert list(video.parent.glob("out*")) == []
 
 
+def test_render_refuses_an_old_ffmpeg_before_asking(video, asked, monkeypatch, capsys):
+    monkeypatch.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")
+    assert run("render", video, "--look-for", "faces") == 1
+    assert "ffmpeg 9" in capsys.readouterr().err and asked == []
+
+
 def test_without_ffmpeg_the_cli_says_so(video, monkeypatch, capsys):
     monkeypatch.setattr(bb, "FFMPEG", None)
     assert run("find", video) == 1

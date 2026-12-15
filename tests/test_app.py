@@ -448,6 +448,14 @@ def test_render_refuses_undrawn_areas(app, dialogs):
     assert dialogs["errors"] == ["Area 1 has not been drawn: draw or delete it."]
 
 
+def test_render_refuses_an_old_ffmpeg(app, dialogs, monkeypatch):
+    monkeypatch.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")
+    app.new_area()
+    app.full.set(True)
+    app.render()
+    assert not app.working and "ffmpeg 9" in dialogs["errors"][0]
+
+
 # Zoom and pan ---------------------------------------------------------------
 
 def under(app, x, y):
@@ -628,3 +636,19 @@ def test_render_blocks_a_scan(app, monkeypatch):
         app.proc.kill()
         app.proc.wait()
         app.proc = None
+
+
+def test_a_render_that_cannot_start_ends_with_the_error(app, dialogs, monkeypatch, tmp_path):
+    """The window must not stay "Rendering…" for a process that never started."""
+    def cannot_start(*a, **k):
+        raise OSError(206, "The filename or extension is too long")
+    monkeypatch.setattr(bb, "run_ffmpeg", cannot_start)
+    app.new_area()
+    app.full.set(True)
+    dialogs["save_as"] = str(tmp_path / "out.mp4")
+    app.render()
+    end = time.time() + 5
+    while app.working and time.time() < end:
+        pump(app)
+    assert not app.working and str(app.render_btn.cget("state")) == "normal"
+    assert any("too long" in e for e in dialogs["errors"])
