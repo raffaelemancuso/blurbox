@@ -259,7 +259,17 @@ def test_merge_splits_far_moves_and_separate_objects():
     left, right = (0, 0, 40, 40), (500, 300, 40, 40)
     areas = bb.merge_detections([(0.0, [left, right]), (1.0, [right]), (2.0, [left])],
                                 step=1.0, duration=2.0, width=640, height=360)
-    assert sorted(r for _, r in areas) == [(0.0, 0.5), (0.0, 1.5), (1.5, 2.0)]
+    assert sorted(r for _, r in areas) == [(0.0, 1.5), (0.0, 2.0)]  # left missed once only
+
+
+def test_merge_bridges_one_missed_sample_but_not_two():
+    box = (100, 100, 50, 50)
+    once = bb.merge_detections([(0.0, [box]), (1.0, [box]), (2.0, []), (3.0, [box])],
+                               step=1.0, duration=10.0, width=640, height=360)
+    assert [r for _, r in once] == [(0.0, 3.5)]
+    twice = bb.merge_detections([(0.0, [box]), (1.0, []), (2.0, []), (3.0, [box])],
+                                step=1.0, duration=10.0, width=640, height=360)
+    assert sorted(r for _, r in twice) == [(0.0, 0.5), (2.5, 3.5)]
 
 
 def test_merge_splits_a_track_that_sweeps_the_frame():

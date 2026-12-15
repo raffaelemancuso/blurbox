@@ -142,7 +142,8 @@ what to hide, and adds an area for each thing it finds:
 - **Frames**: the frame on screen, or the whole video at one frame every
   N seconds (1 s by default). An object seen in consecutive frames becomes
   one area, on from half a step before it is first seen to half a step after
-  it is last seen. One that moves a lot is split into several areas. With
+  it is last seen; a single frame where the model misses it does not split
+  the area. One that moves a lot is split into several areas. With
   the frame on screen only, the areas are on all the time.
 - **Effect**: blur by default, and each area can be changed afterwards.
 

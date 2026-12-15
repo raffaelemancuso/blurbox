@@ -807,17 +807,19 @@ def _iou(a: Rect, b: Rect) -> float:
 def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, duration: float,
                      width: int, height: int) -> list[tuple[Rect, tuple[float, float]]]:
     """Turn the boxes found at each sample time into fixed areas: a box joins
-    the track whose last box it overlaps most, a track ends at the first
-    sample without its object, and one that moves too far for a single
-    rectangle is split. Each area covers its track's boxes plus a margin,
+    the track whose last box it overlaps most, a track survives one sample
+    without its object (models miss things now and then) and ends at the
+    second in a row, and one that moves too far for a single rectangle is
+    split. Each area covers its track's boxes plus a margin,
     from half a step before its first sample to half a step after its last."""
-    done, open_ = [], []  # tracks: {"boxes": [...], "first": t, "last": t}
+    done, open_ = [], []  # tracks: {"boxes": [...], "first": t, "last": t, "missed": n}
     for t, boxes in sorted(samples):
         unused, still_open = list(boxes), []
         for tr in open_:
             best = max(unused, key=lambda b: _iou(tr["boxes"][-1], b), default=None)
             if best is None or _iou(tr["boxes"][-1], best) < LINK_IOU:
-                done.append(tr)
+                tr["missed"] = tr.get("missed", 0) + 1
+                (done if tr["missed"] > 1 else still_open).append(tr)
                 continue
             unused.remove(best)
             grown = tr["boxes"] + [best]
@@ -826,7 +828,7 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
                 done.append(tr)
                 still_open.append({"boxes": [best], "first": t, "last": t})
             else:
-                tr["boxes"], tr["last"] = grown, t
+                tr["boxes"], tr["last"], tr["missed"] = grown, t, 0
                 still_open.append(tr)
         open_ = still_open + [{"boxes": [b], "first": t, "last": t} for b in unused]
     areas = []
