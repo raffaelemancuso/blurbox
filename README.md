@@ -6,7 +6,7 @@ or personal data. Let an AI model find them for you
 yourself. Then cover each area with a black box, a blur or pixelation, all
 the time or only during chosen time ranges. It is a GUI around ffmpeg and
 runs on Windows and Linux, as a [ready-made program](#download) or a Python
-package.
+package, in its window or from the [command line](#command-line).
 
 ![blurbox with three areas on a frame of Big Buck Bunny: a face pixelated, a head blurred, eyes covered by a black bar](https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/screenshot.png)
 
@@ -54,7 +54,8 @@ has a ready-made program for Windows and one for Linux (64-bit), which need
 no Python: `blurbox-<version>-windows-x64.exe` and
 `blurbox-<version>-linux-x64`. Download one and start it. On Linux, make it
 executable first (`chmod +x blurbox-*-linux-x64`). ffmpeg and ffprobe must
-still be on `PATH`.
+still be on `PATH`. For the [command line](#command-line) on Windows there is
+also `blurbox-cli-<version>-windows-x64.exe`.
 
 Windows may warn that the program comes from an unknown publisher, since it
 is not signed: choose "More info", then "Run anyway".
@@ -174,12 +175,51 @@ a minute for a 30-second video at one frame every 2 s. Use the `-instruct`
 models. Ollama's plain `qwen3-vl` tags reason before they answer, and take
 about ten times longer. Cloud providers get four frames at a time.
 
-Provider, URL, model and API key are remembered for the next time in
+Provider, URL and model are remembered for the next time in
 `%APPDATA%\blurbox\ai.json` on Windows and `~/.config/blurbox/ai.json` on
-Linux (readable only by you), never in project files. With the key field
-empty, the provider's usual environment variable is used:
+Linux (readable only by you), never in project files. So is the API key of
+each provider: choosing a provider brings back its own key, and a key is never
+sent to another provider. With the key field empty, the provider's usual
+environment variable is used, and only with the provider's own URL:
 `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `OPENROUTER_API_KEY`, `MISTRAL_API_KEY` or `GROQ_API_KEY`.
+
+## Command line
+
+The same work without the window, for scripts or a folder of videos:
+
+```sh
+blurbox find video.mp4 --look-for faces       # asks the AI, writes video_blurbox.json
+blurbox render video_blurbox.json             # writes video_covered.mp4
+blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
+```
+
+`find` writes a project, which `render` renders and the window opens: open it
+there to check the areas before rendering. It takes:
+
+- `--look-for faces|personal-data|number-plates|screens`, or `--prompt "..."`
+  in your own words; faces by default.
+- `--every S` (one frame every S seconds; 1 by default) or `--at TIME` (that
+  frame only, as `75.5` or `1:15.5`; its areas stay on all the time).
+- `--effect blur|pixelate|black`; blur by default.
+- `--provider ollama|lmstudio|gemini|openai|anthropic|openrouter|mistral|groq|other`,
+  `--url`, `--model` and `--key`; by default, the ones last used in the
+  window. Another provider brings its own URL and saved key, and needs
+  `--model` (Ollama has a default one).
+
+`render` writes next to the video unless `-o` says where, and `--quality`
+sets the CRF. A video given to `render` takes the same options as `find`.
+Neither command replaces an existing file without `--force`. Progress goes to
+the error output; `blurbox find --help` and `blurbox render --help` list
+every option.
+
+Exit codes: 0 done, 1 error, 2 wrong arguments, 3 nothing found to cover (no
+file written). Ctrl+C stops the job and removes a half-written video.
+
+On Windows, type `blurbox-cli` instead of `blurbox` (installed with the Python
+package), or use `blurbox-cli-<version>-windows-x64.exe` from the release: the
+plain `blurbox` there opens without a console, so it would show nothing. On
+Linux, `blurbox` does both.
 
 ## Output
 
@@ -203,13 +243,14 @@ uv run pytest      # the test suite, about 30 s
 (which `uv run --script` and the shortcut use); keep the two in sync.
 
 `tools/build_binary.py` builds the single-file program for the system it
-runs on (`uv run --with pyinstaller python tools/build_binary.py`); the
-publish workflow runs it on Windows and Linux for every release.
+runs on (`uv run --with pyinstaller python tools/build_binary.py`; add
+`--console` for `blurbox-cli`); the publish workflow runs it on Windows and
+Linux for every release.
 
 `tools/make_screenshot.py` retakes `docs/screenshot.png` after a change to
 the interface; its docstring says how to make the clip it needs.
 
-The tests are in three files:
+The tests are in four files:
 
 - `tests/test_logic.py`: time parsing, areas, filtergraphs, the stream
   plan, and the AI prefill (reading model replies, merging detections into
@@ -222,6 +263,8 @@ The tests are in three files:
 - `tests/test_app.py`: drives the GUI through real Tk events (areas, ranges,
   keys, seeking, projects, the AI dialog and scan with a stand-in model);
   needs a display
+- `tests/test_cli.py`: `blurbox find` and `blurbox render` with a stand-in
+  model, from the arguments to the rendered file and the exit codes
 
 Tests that need ffmpeg or a display are skipped when these are missing;
 `-m "not gui"` or `-m "not media"` deselects them explicitly.

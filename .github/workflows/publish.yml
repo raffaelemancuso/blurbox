@@ -58,6 +58,9 @@ jobs:
           python-version: "3.13"
       # PyInstaller pinned: a release is built with the version it was tested with
       - run: uv run --with pyinstaller==6.22.3 python tools/build_binary.py
+      # Windows also gets blurbox-cli-...exe, with a console for the command line
+      - if: runner.os == 'Windows'
+        run: uv run --with pyinstaller==6.22.3 python tools/build_binary.py --console
       - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.os }}
