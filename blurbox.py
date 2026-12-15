@@ -48,6 +48,7 @@ Ctrl+S saves, Ctrl+O opens. The video is looked up relative to the project
 file first, then by its absolute path.
 """
 
+import argparse
 import base64
 import copy
 import functools
@@ -2681,7 +2682,180 @@ class App:
         self.root.destroy()
 
 
+# Command line ------------------------------------------------------------------
+
+# Names on the command line for the prompts and providers of the AI dialog
+LOOK_FOR = {"faces": "Faces", "personal-data": "Personal data (text)",
+            "number-plates": "Number plates", "screens": "Screens and documents"}
+CLI_PROVIDERS = {"ollama": "Ollama (local)", "lmstudio": "LM Studio (local)",
+                 "gemini": "Google Gemini", "openai": "OpenAI", "anthropic": "Anthropic Claude",
+                 "openrouter": "OpenRouter", "mistral": "Mistral", "groq": "Groq",
+                 "other": "Other (OpenAI-compatible)"}
+
+
+def _say(msg: str):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _progress(what: str):
+    """A progress callback that prints each tenth once, with the time left."""
+    t0, shown = time.monotonic(), [-1]
+
+    def report(pct: float):
+        if int(pct // 10) > shown[0]:
+            shown[0] = int(pct // 10)
+            spent = time.monotonic() - t0
+            left = f", about {round(spent * (100 - pct) / pct)} s left" if 0 < pct < 100 else ""
+            _say(f"{what}: {pct:.0f}%{left}")
+    return report
+
+
+def _cli_settings(parser: argparse.ArgumentParser, a: argparse.Namespace) -> dict:
+    """The saved AI settings, changed by the options. Another provider than
+    the saved one brings its own URL and key, never the saved provider's."""
+    s = load_ai_settings()
+    name = CLI_PROVIDERS.get(a.provider)
+    if name and name != s["provider"]:
+        s.update(provider=name, url=AI_PROVIDERS[name][0], key=s["keys"].get(name, ""),
+                 model=AI_DEFAULTS["model"] if name == AI_DEFAULTS["provider"] else "")
+    for k in ("url", "model", "key"):
+        if getattr(a, k):
+            s[k] = getattr(a, k)
+    for k in ("url", "model"):
+        if not s[k]:
+            parser.error(f"--provider {a.provider} needs --{k}")
+    return s
+
+
+def _cli_find(parser, a, video: Path, info: VideoInfo, s: dict) -> list[Area]:
+    """Ask the model what to cover in `video`; the areas, maybe none."""
+    prompt = a.prompt or AI_PRESETS[LOOK_FOR[a.look_for or "faces"]]
+    if a.at is not None:
+        try:
+            at = parse_time(a.at)
+        except ValueError as e:
+            parser.error(f"--at: {e}")
+        if at > info.duration:
+            parser.error(f"--at {a.at} is past the end of the video ({fmt_time(info.duration)})")
+        times, step = [at], None
+    else:
+        step = a.every or 1.0
+        times = scan_times(info.duration, step)
+    where = ("on this PC" if ai_is_local(s["url"])
+             else f"the frames go to {urllib.parse.urlsplit(s['url']).hostname}")
+    _say(f"Asking {s['model']} about {len(times)} frame{'s' * (len(times) != 1)} ({where})")
+    found = scan_video(video, info, prompt, s, times, step, threading.Event(), _progress("Frames"))
+    return [Area(*rect, a.effect, ranges=[rng] if rng else []) for rect, rng in found]
+
+
+def cli(argv: list[str]) -> int:
+    """blurbox find and blurbox render; returns the exit code."""
+    parser = argparse.ArgumentParser(
+        prog="blurbox", description="Cover faces, number plates and personal data in a video. "
+        "Without a command, blurbox opens its window.",
+        epilog="Exit codes: 0 done, 1 error, 2 bad arguments, 3 nothing found to cover.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    find = sub.add_parser("find", help="ask an AI model what to cover; write a project",
+                          description="Ask an AI model what to cover in VIDEO and write a "
+                          "project, which blurbox render or the blurbox window can open.")
+    find.add_argument("input", type=Path, metavar="VIDEO")
+    find.add_argument("-o", "--output", type=Path, metavar="PROJECT",
+                      help="the project file to write (default: <video>_blurbox.json)")
+    render = sub.add_parser("render", help="render a project, or find and render a video",
+                            description="Render a project; or, given a video and --look-for or "
+                            "--prompt, find what to cover and render it in one go.")
+    render.add_argument("input", type=Path, metavar="PROJECT_OR_VIDEO")
+    render.add_argument("-o", "--output", type=Path, metavar="VIDEO",
+                        help="the video to write (default: <video>_covered.<ext>)")
+    render.add_argument("--quality", type=int, metavar="CRF",
+                        help="video quality, lower is better (default: the project's, or 18)")
+    for p in (find, render):
+        what = p.add_mutually_exclusive_group()
+        what.add_argument("--look-for", choices=LOOK_FOR, help="what to cover (default: faces)")
+        what.add_argument("--prompt", help="what to cover, in your own words")
+        when = p.add_mutually_exclusive_group()
+        when.add_argument("--every", type=float, metavar="S",
+                          help="ask about one frame every S seconds (default: 1)")
+        when.add_argument("--at", metavar="TIME",
+                          help="ask about the frame at TIME only (s or m:ss); its areas stay on")
+        p.add_argument("--effect", choices=["blur", "pixelate", "black"], default="blur",
+                       help="how the areas found are covered (default: blur)")
+        p.add_argument("--provider", choices=CLI_PROVIDERS,
+                       help="where the model runs (default: as last chosen in the window)")
+        p.add_argument("--url", help="the API URL, for --provider other")
+        p.add_argument("--model", help="the model's name")
+        p.add_argument("--key", help="the API key (default: the one saved for the provider)")
+        p.add_argument("--force", action="store_true", help="replace the output if it exists")
+    a = parser.parse_args(argv)
+    if a.every is not None and not 0 < a.every < math.inf:
+        parser.error("--every must be a number of seconds above 0")
+    if not FFMPEG or not FFPROBE:
+        _say("blurbox: ffmpeg and ffprobe must be on PATH.")
+        return 1
+
+    project = a.command == "render" and a.input.suffix.lower() == ".json"
+    asks = not project
+    if a.command == "render" and not project and not (a.look_for or a.prompt):
+        parser.error("a video to render needs --look-for or --prompt; or give a project")
+    s = _cli_settings(parser, a) if asks else None
+    areas = None
+    try:
+        if project:
+            data, areas, candidates = read_project(a.input)
+            video = next((c for c in candidates if c.is_file()), None)
+            if video is None:
+                _say(f"Cannot find the project's video: {candidates[-1] if candidates else '?'}")
+                return 1
+            crf = a.quality if a.quality is not None else int(data.get("crf", 18))
+        else:
+            video = a.input
+            crf = a.quality if a.command == "render" and a.quality is not None else 18
+        out = a.output or (video.parent / f"{video.stem}_blurbox.json" if a.command == "find"
+                           else default_output(video))
+        if out.resolve() == video.resolve():
+            _say("The output would replace the video: choose another file.")
+            return 1
+        if out.exists() and not a.force:
+            _say(f"{out} exists: add --force to replace it.")
+            return 1
+        info = probe(video)
+        if asks:
+            areas = _cli_find(parser, a, video, info, s)
+            if not areas:
+                _say("The AI found nothing to cover: no file written.")
+                return 3
+            _say(f"The AI found {len(areas)} area{'s' * (len(areas) != 1)}.")
+        if a.command == "find":
+            out.write_text(json.dumps(project_data(video, out, areas, crf), indent=2) + "\n",
+                           encoding="utf-8", newline="\n")
+            _say(f"Project written: {out}")
+            return 0
+        cmd, notes = render_command(video, info, areas, out, crf)
+        for n in notes:
+            _say(f"Note: {n}")
+        _say(f"Rendering {out}")
+        try:
+            rc, msg = run_ffmpeg(cmd, info.duration, _progress("Rendering"))
+        except BaseException:  # Ctrl+C: no half-written video left behind
+            out.unlink(missing_ok=True)
+            raise
+        if rc != 0:
+            out.unlink(missing_ok=True)
+            _say(f"ffmpeg failed (exit code {rc}):\n{msg[-3000:]}")
+            return 1
+        _say(f"Written: {out}")
+        return 0
+    except KeyboardInterrupt:
+        _say("Stopped.")
+        return 130
+    except (OSError, ValueError, RuntimeError, av.FFmpegError) as e:
+        _say(f"blurbox: {e}")
+        return 1
+
+
 def main():
+    if sys.argv[1:2] and sys.argv[1] in ("find", "render", "-h", "--help"):
+        sys.exit(cli(sys.argv[1:]))
     if sys.platform == "win32":
         try:  # sharp text on high-DPI screens
             import ctypes

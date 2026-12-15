@@ -43,6 +43,11 @@ Changelog = "https://github.com/raffaelemancuso/blurbox/releases"
 [project.gui-scripts]
 blurbox = "blurbox:main"
 
+# On Windows the blurbox launcher above has no console, so the command line
+# (blurbox-cli find ..., blurbox-cli render ...) needs this one
+[project.scripts]
+blurbox-cli = "blurbox:main"
+
 [build-system]
 requires = ["hatchling>=1.32"]
 build-backend = "hatchling.build"
