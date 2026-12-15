@@ -2,7 +2,11 @@
 
 What changed in each version. On a release, the version's section becomes the notes of its GitHub release (`.github/workflows/publish.yml`): add the changes under "Unreleased" as they are made, and rename that heading to `## X.Y.Z (YYYY-MM-DD)` before tagging. One line per paragraph or bullet, since GitHub shows every line break of a release's notes. Versions before 0.4.0 are described in their [GitHub releases](https://github.com/raffaelemancuso/blurbox/releases).
 
-## Unreleased
+## 0.5.0 (2026-12-15)
+
+`uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.
+
+Render on the graphics card, play the video in the window, merge the areas AI finds, keep your AI settings, and open files by dropping them on the window.
 
 **New**
 - Projects are saved as `.blurbox` files (JSON inside); the `.json` projects of earlier versions still open, in the window and with `blurbox render`
