@@ -249,25 +249,71 @@ class Area:
     # A moving area: its box (t, x, y, w, h) at times t, and in straight lines
     # between them; x/y/w/h then hold the rectangle around its whole way
     keys: list = field(default_factory=list)
+    # A still area's box (x, y, w, h) in each of its ranges, in their order;
+    # x/y/w/h then hold the rectangle around them all
+    places: list = field(default_factory=list)
 
     def __post_init__(self):
         if self.keys:
             self.keys = sorted(tuple(k) for k in self.keys)
-            self._fit()
+            self._fit([k[1:] for k in self.keys])
+        if len(self.places) != len(self.ranges):  # an older project: one place for all
+            self.places = [(self.x, self.y, self.w, self.h)] * len(self.ranges)
+        self._sort_ranges()
 
-    def _fit(self):
-        self.x, self.y = min(k[1] for k in self.keys), min(k[2] for k in self.keys)
-        self.w = max(k[1] + k[3] for k in self.keys) - self.x
-        self.h = max(k[2] + k[4] for k in self.keys) - self.y
+    def _fit(self, boxes: list):
+        boxes = [b for b in boxes if b[2] > 0 and b[3] > 0]
+        if boxes:
+            self.x, self.y = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            self.w = max(b[0] + b[2] for b in boxes) - self.x
+            self.h = max(b[1] + b[3] for b in boxes) - self.y
+
+    def _sort_ranges(self):
+        pairs = sorted(zip((tuple(r) for r in self.ranges), (tuple(p) for p in self.places)))
+        self.ranges, self.places = [r for r, _ in pairs], [p for _, p in pairs]
+        if self.places and not self.keys:
+            self._fit(self.places)
+
+    def add_range(self, s: float, e: float, place: tuple[int, int, int, int]):
+        self.ranges.append((s, e))
+        self.places.append(tuple(place))
+        self._sort_ranges()
+
+    def retime_range(self, i: int, s: float, e: float):
+        """New times for range `i`; it keeps its place."""
+        self.ranges[i] = (s, e)
+        self._sort_ranges()
+
+    def remove_range(self, i: int):
+        del self.ranges[i], self.places[i]
+        self._sort_ranges()
+
+    def range_at(self, t: float) -> int:
+        """The range shown at time `t`: the latest to start of those it is in,
+        or else the nearest. There must be ranges."""
+        inside = [i for i, (s, e) in enumerate(self.ranges) if s <= t <= e]
+        if inside:
+            return max(inside, key=lambda i: self.ranges[i][0])
+        return min(range(len(self.ranges)),
+                   key=lambda i: max(self.ranges[i][0] - t, t - self.ranges[i][1]))
+
+    def move(self, dx: int, dy: int):
+        """Shift the area, every place and key with it."""
+        self.x, self.y = self.x + dx, self.y + dy
+        self.places = [(x + dx, y + dy, w, h) for x, y, w, h in self.places]
+        self.keys = [(t, x + dx, y + dy, w, h) for t, x, y, w, h in self.keys]
 
     def active(self, t: float, pad: float) -> bool:
         return not self.ranges or any(s - pad <= t <= e + pad for s, e in self.ranges)
 
     def rect_at(self, t: float) -> tuple[int, int, int, int]:
         """The box at time `t`: a moving area's keys, in straight lines between
-        them and still before the first and after the last."""
+        them and still before the first and after the last; a still area's
+        place in the range shown then."""
         k = self.keys
         if not k:
+            if self.places:
+                return self.places[self.range_at(t)]
             return self.x, self.y, self.w, self.h
         if t <= k[0][0]:
             return k[0][1:]
@@ -279,14 +325,28 @@ class Area:
 
     def set_at(self, t: float, x: int, y: int, w: int, h: int, near: float):
         """Put the box at time `t`: a moving area gets a key there, or moves
-        its key within `near` s of it; a still area just moves."""
+        its key within `near` s of it; a still area moves in the range shown
+        then (and in any range with no place yet), or everywhere if it has none."""
         if not self.keys:
-            self.x, self.y, self.w, self.h = x, y, w, h
+            if not self.places:
+                self.x, self.y, self.w, self.h = x, y, w, h
+                return
+            i = self.range_at(t)
+            self.places = [(x, y, w, h) if j == i or p[2] <= 0 or p[3] <= 0 else p
+                           for j, p in enumerate(self.places)]
+            self._fit(self.places)
             return
         old = next((k for k in self.keys if abs(k[0] - t) <= near), None)
         self.keys = sorted([k for k in self.keys if k is not old]
                            + [(old[0] if old else t, x, y, w, h)])
-        self._fit()
+        self._fit([k[1:] for k in self.keys])
+
+    def pieces(self) -> list["Area"]:
+        """The area as the render takes it: one area per range when its
+        ranges have different places, since a drawbox stays in one place."""
+        if self.keys or self.full or len(set(self.places)) <= 1:
+            return [self]
+        return [Area(*p, self.mode, self.strength, [r]) for r, p in zip(self.ranges, self.places)]
 
     def clipped(self, width: int, height: int,
                 t: float | None = None) -> tuple[int, int, int, int] | None:
@@ -305,6 +365,8 @@ class Area:
              "ranges": [[round(s, 4), round(e, 4)] for s, e in self.ranges]}
         if self.keys:
             d["keys"] = [[round(t, 4), x, y, w, h] for t, x, y, w, h in self.keys]
+        elif len(set(self.places)) > 1:  # an older blurbox covers x/y/w/h, around them all
+            d["places"] = [list(p) for p in self.places]
         return d
 
     @classmethod
@@ -312,10 +374,11 @@ class Area:
         mode = d.get("effect", "black")
         return cls(int(d.get("x", 0)), int(d.get("y", 0)), int(d.get("w", 0)), int(d.get("h", 0)),
                    mode if mode in MODES else "black", max(1, int(d.get("strength", 20))),
-                   sorted((float(s), float(e)) for s, e in d.get("ranges", [])),
+                   [(float(s), float(e)) for s, e in d.get("ranges", [])],
                    bool(d.get("full", False)),
                    [(float(t), int(x), int(y), int(w), int(h))
-                    for t, x, y, w, h in d.get("keys", [])])
+                    for t, x, y, w, h in d.get("keys", [])],
+                   [tuple(int(v) for v in p) for p in d.get("places", [])])
 
     def label(self, i: int) -> str:
         eff = MODES[self.mode] + ("" if self.mode == "black" else f" {self.strength}")
@@ -326,6 +389,8 @@ class Area:
             size = f"{self.w}×{self.h} at {self.x},{self.y}" if self.w and self.h else "not drawn yet"
             if self.keys:
                 size = f"moving ({len(self.keys)} keys) within {size}"
+            elif len(set(self.places)) > 1:
+                size = f"{len(set(self.places))} places within {size}"
         return f"{i + 1}.  {eff},  {size},  {when}"
 
 
@@ -859,7 +924,7 @@ def render_command(video: Path, info: VideoInfo, areas: list[Area], out: Path,
     """The ffmpeg command that writes `out`, and the notes on what gets
     converted or left out. Raises ValueError like check_areas."""
     check_areas(areas, info)
-    items = [(a, a.clipped(info.width, info.height)) for a in areas]
+    items = [(p, r) for a in areas for p in a.pieces() if (r := p.clipped(info.width, info.height))]
     stream_args, notes = plan_streams(info, out, crf, gpu)
     return build_render_cmd(video, out, build_filter(items, info), stream_args), notes
 
@@ -2627,6 +2692,38 @@ class App:
         tb.Button(ab, text="Delete all", icon="trash3-fill", bootstyle="danger-outline",
                   command=self.delete_all).pack(side="right", padx=(0, 4))
 
+        sec = self._section(side, "Time ranges")
+        sec.columnconfigure(1, weight=1)
+        for i, (label, var, key) in enumerate([("Start", self.start_text, "I"),
+                                               ("End", self.end_text, "O")]):
+            tb.Label(sec, text=label).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=2)
+            entry = tb.Entry(sec, textvariable=var, width=12)
+            entry.grid(row=i, column=1, sticky="ew", pady=2)
+            entry.bind("<Return>", lambda e: self.add_range())
+            b = tb.Button(sec, text=f"Current ({key})", icon="geo-alt", bootstyle="ghost",
+                          command=lambda v=var: self.mark(v))
+            b.grid(row=i, column=2, sticky="ew", padx=(4, 0), pady=2)
+            tb.ToolTip(b, text=f"Put the current time in {label} ({key})")
+        row = tb.Frame(sec)
+        row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 6))
+        self.add_btn = tb.Button(row, text="Add range", icon="plus-lg", bootstyle="primary",
+                                 command=self.add_range)
+        self.add_btn.pack(side="left")
+        # Shown only while a range is being edited (see _show_editing)
+        self.cancel_edit_btn = tb.Button(row, text="Cancel", command=self.cancel_edit)
+        tb.Button(row, text="Remove", icon="trash3", bootstyle="danger-outline",
+                  command=self.remove_range).pack(side="right")
+        self.range_list = tb.Listbox(sec, height=4, exportselection=False, activestyle="none")
+        self.range_list.grid(row=3, column=0, columnspan=3, sticky="ew")
+        self.range_list.bind("<<ListboxSelect>>", self._range_selected)
+        self.range_list.bind("<Double-Button-1>", lambda e: self.edit_range())
+        tb.Label(sec, text="No ranges = always (start to end). Each range has its own "
+                           "position: click one to go to it, then move or resize the area. "
+                           "Double-click a range, here or on the timeline, to edit its "
+                           "times: seconds, m:ss or h:mm:ss.fff",
+                 bootstyle="secondary", wraplength=SIDEBAR_WRAP, justify="left",
+                 ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
         sec = self._section(side, "Selected area")
         sec.columnconfigure(1, weight=1)
         pad = {"pady": 3}
@@ -2654,36 +2751,6 @@ class App:
         self.strength_label.grid(row=3, column=0, sticky="w", padx=(0, 10), **pad)
         self.strength_box = tb.Spinbox(sec, from_=1, to=200, width=6, textvariable=self.strength)
         self.strength_box.grid(row=3, column=1, sticky="w", **pad)
-
-        sec = self._section(side, "Time ranges")
-        sec.columnconfigure(1, weight=1)
-        for i, (label, var, key) in enumerate([("Start", self.start_text, "I"),
-                                               ("End", self.end_text, "O")]):
-            tb.Label(sec, text=label).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=2)
-            entry = tb.Entry(sec, textvariable=var, width=12)
-            entry.grid(row=i, column=1, sticky="ew", pady=2)
-            entry.bind("<Return>", lambda e: self.add_range())
-            b = tb.Button(sec, text=f"Current ({key})", icon="geo-alt", bootstyle="ghost",
-                          command=lambda v=var: self.mark(v))
-            b.grid(row=i, column=2, sticky="ew", padx=(4, 0), pady=2)
-            tb.ToolTip(b, text=f"Put the current time in {label} ({key})")
-        row = tb.Frame(sec)
-        row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 6))
-        self.add_btn = tb.Button(row, text="Add range", icon="plus-lg", bootstyle="primary",
-                                 command=self.add_range)
-        self.add_btn.pack(side="left")
-        # Shown only while a range is being edited (see _show_editing)
-        self.cancel_edit_btn = tb.Button(row, text="Cancel", command=self.cancel_edit)
-        tb.Button(row, text="Remove", icon="trash3", bootstyle="danger-outline",
-                  command=self.remove_range).pack(side="right")
-        self.range_list = tb.Listbox(sec, height=4, exportselection=False, activestyle="none")
-        self.range_list.grid(row=3, column=0, columnspan=3, sticky="ew")
-        self.range_list.bind("<<ListboxSelect>>", self._range_selected)
-        self.range_list.bind("<Double-Button-1>", lambda e: self.edit_range())
-        tb.Label(sec, text="No ranges = always (start to end). Double-click a range, here or on "
-                           "the timeline, to edit it. Times: seconds, m:ss or h:mm:ss.fff",
-                 bootstyle="secondary", wraplength=SIDEBAR_WRAP, justify="left",
-                 ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
         side.update_idletasks()
         side.container.config(width=side.winfo_reqwidth() + side._vbar.winfo_reqwidth())
 
@@ -3145,7 +3212,7 @@ class App:
         t = self._now()
         pad = 0.5 / self.info.fps
         cur = self.current()
-        if cur and cur.keys:  # a moving area's fields follow it
+        if cur and (cur.keys or cur.places):  # the fields follow it as it moves
             now = [str(v) for v in cur.rect_at(t)]
             if [self.rect_vars[k].get() for k in "xywh"] != now:
                 self.syncing = True
@@ -3410,8 +3477,8 @@ class App:
         if not a:
             return
         b = copy.deepcopy(a)
-        b.x = min(b.x + 20, max(0, self.info.width - b.w))
-        b.y = min(b.y + 20, max(0, self.info.height - b.h))
+        b.move(min(b.x + 20, max(0, self.info.width - b.w)) - b.x,
+               min(b.y + 20, max(0, self.info.height - b.h)) - b.y)
         self.areas.insert(self.cur + 1, b)
         self.select_area(self.cur + 1)
 
@@ -3592,10 +3659,9 @@ class App:
             return
         a = self.current(create=True)
         if self.editing is not None:
-            a.ranges[self.editing] = (s, e)
-        else:
-            a.ranges.append((s, e))
-        a.ranges.sort()
+            a.retime_range(self.editing, s, e)
+        else:  # where the area is around then: the nearest range's place
+            a.add_range(s, e, a.rect_at(s))
         self.editing = None
         self.start_text.set("")
         self.end_text.set("")
@@ -3609,7 +3675,7 @@ class App:
         if not a:
             return
         for i in reversed(self.range_list.curselection()):
-            del a.ranges[i]
+            a.remove_range(i)
         self.cancel_edit()
         self._refresh_areas()
         self.schedule_redraw()

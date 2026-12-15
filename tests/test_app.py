@@ -583,6 +583,33 @@ def test_a_moving_area_is_shown_and_edited_where_it_is_now(app):
     assert [app.rect_vars[k].get() for k in "xywh"] == ["210", "110", "40", "40"]
 
 
+def test_each_time_range_of_an_area_is_placed_on_its_own(app):
+    app.areas.append(bb.Area(10, 10, 40, 40, "blur", ranges=[(0.0, 1.0), (2.0, 2.9)]))
+    app._refresh_areas()
+    app.select_area(0)
+
+    def pick(j):  # click range j in the list: the frame goes to its start
+        app.range_list.selection_clear(0, "end")
+        app.range_list.selection_set(j)
+        app._range_selected(None)
+        wait_frame(app)
+        return [int(app.rect_vars[k].get()) for k in "xywh"]
+
+    pick(1)
+    drag(app, (30, 30), (130, 80))  # moves the range shown, only
+    a = app.areas[0]
+    assert a.rect_at(2.5) == (110, 60, 40, 40) and a.rect_at(0.5) == (10, 10, 40, 40)
+    assert pick(0) == [10, 10, 40, 40] and pick(1) == [110, 60, 40, 40]
+    app.start_text.set("1.2")
+    app.end_text.set("1.5")
+    app.add_range()  # a new range starts where the nearest one is
+    assert a.rect_at(1.3) == (10, 10, 40, 40)
+    # Time ranges come before the position and effect they hold
+    side = app.range_list.master.master
+    titles = [w.cget("text") for w in side.pack_slaves() if w.winfo_class() == "TLabel"]
+    assert titles.index("Time ranges") < titles.index("Selected area")
+
+
 def test_outlines_off_leaves_only_the_effect_and_the_selected_area(app):
     for x in [10, 100, 200]:
         app.new_area()

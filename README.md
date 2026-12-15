@@ -168,7 +168,14 @@ since a shortcut and the file type store absolute paths.
   drag its edges on the timeline to change them, with the video following
   the edge so you can place it on the exact frame, or drag its middle to
   move it; Update range applies the edit. Outside edit mode the timeline
-  only seeks.
+  only seeks. Each range has its own position: click a range in the list to
+  go to its start, then drag, resize or type the position, and only that
+  range changes (a still area; a moving area changes at the frame shown, as
+  above). A new range starts at the position of the range nearest to it, and
+  a range with no position yet takes the first one drawn. The list shows
+  "2 places within …" for an area whose ranges are in different places; an
+  older blurbox covers the rectangle around them all. The Time ranges
+  section comes before the position and effect in the sidebar.
 - **Show effect** (E) draws every active area's effect on the frame, using
   the same ffmpeg filters as the render.
 - **Numbers** (N) shows each area's number on its outline, and "off" on the

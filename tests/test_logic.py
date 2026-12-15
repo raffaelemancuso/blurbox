@@ -355,6 +355,53 @@ def test_a_moving_area_keeps_its_keys_in_a_project_file():
     assert "moving" in a.label(0)
 
 
+def test_each_time_range_has_its_own_place():
+    a = Area(10, 10, 20, 20, "blur", ranges=[(2.0, 3.0), (0.0, 1.0)])
+    assert a.ranges == [(0.0, 1.0), (2.0, 3.0)]
+    assert a.rect_at(0.5) == a.rect_at(2.5) == (10, 10, 20, 20)  # as in older projects
+    a.set_at(2.5, 100, 50, 30, 30, near=0.02)  # moved where the range at 2.5 s is
+    assert a.rect_at(0.5) == (10, 10, 20, 20) and a.rect_at(2.5) == (100, 50, 30, 30)
+    assert (a.x, a.y, a.w, a.h) == (10, 10, 120, 70)  # around every place, for older versions
+    assert a.rect_at(1.8) == (100, 50, 30, 30)  # between ranges: the nearest one's
+    a.add_range(4.0, 5.0, a.rect_at(4.0))  # a new range starts at the nearest one's place
+    a.retime_range(0, 0.0, 1.5)
+    assert a.ranges == [(0.0, 1.5), (2.0, 3.0), (4.0, 5.0)]
+    assert [a.rect_at(t) for t in (1.2, 2.5, 4.5)] == [(10, 10, 20, 20), (100, 50, 30, 30),
+                                                      (100, 50, 30, 30)]
+    a.remove_range(1)
+    assert [a.rect_at(t) for t in (0.5, 4.5)] == [(10, 10, 20, 20), (100, 50, 30, 30)]
+    b = Area.from_json(json.loads(json.dumps(a.to_json())))
+    assert b.ranges == a.ranges and [b.rect_at(t) for t in (0.5, 4.5)] == [(10, 10, 20, 20),
+                                                                           (100, 50, 30, 30)]
+    assert "2 places" in a.label(0)
+    assert "places" not in Area(1, 2, 3, 4, ranges=[(0, 1)]).to_json()  # one place: as before
+
+
+def test_a_range_with_no_place_yet_takes_the_first_one_drawn():
+    a = Area(mode="blur", ranges=[(0.0, 1.0), (2.0, 3.0)])  # ranges set, nothing drawn
+    a.set_at(0.5, 10, 10, 20, 20, near=0.02)
+    assert a.rect_at(2.5) == (10, 10, 20, 20)
+
+
+def test_a_moved_copy_moves_every_place_and_key():
+    a = Area(10, 10, 20, 20, ranges=[(0.0, 1.0), (2.0, 3.0)])
+    a.set_at(2.5, 100, 50, 30, 30, near=0.02)
+    a.move(20, 5)
+    assert [a.rect_at(t) for t in (0.5, 2.5)] == [(30, 15, 20, 20), (120, 55, 30, 30)]
+    m = moving()
+    m.move(20, 5)
+    assert m.rect_at(1.0) == (120, 55, 40, 20) and (m.x, m.y) == (120, 55)
+
+
+def test_render_puts_each_range_of_an_area_at_its_place(encoders):
+    a = Area(10, 10, 20, 20, "blur", ranges=[(0.0, 1.0), (2.0, 3.0)])
+    a.set_at(2.5, 100, 50, 30, 30, near=0.02)
+    cmd, _ = bb.render_command(Path("in.mp4"), info(), [a], Path("out.mp4"), 18)
+    graph = value_after(cmd, "-filter_complex")
+    assert "drawbox=x=10:y=10:w=20:h=20:c=white:t=fill:enable='between(t,-0.0200,1.0200)'" in graph
+    assert "drawbox=x=100:y=50:w=30:h=30:c=white:t=fill:enable='between(t,1.9800,3.0200)'" in graph
+
+
 def test_merging_moving_areas_gives_a_still_area_around_their_ways():
     m = bb.merge_areas([moving(), Area(0, 0, 10, 10, "black")])
     assert (m.x, m.y, m.w, m.h, m.keys) == (0, 0, 260, 110, [])
