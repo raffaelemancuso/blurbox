@@ -1,9 +1,12 @@
 # <img src="https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/logo.png" alt="" width="48" height="48"> blurbox
 
-A small desktop tool to hide parts of a video: draw one or more rectangles on
-the frame and cover each with a black box, a blur or pixelation, all the
-time or only during chosen time ranges. It is a GUI around ffmpeg and
-runs on Windows and Linux.
+A small desktop tool to hide parts of a video, such as faces, number plates
+or personal data. Let an AI model find them for you
+([Finding areas with AI](#finding-areas-with-ai)), or draw the rectangles
+yourself. Then cover each area with a black box, a blur or pixelation, all
+the time or only during chosen time ranges. It is a GUI around ffmpeg and
+runs on Windows and Linux, as a [ready-made program](#download) or a Python
+package.
 
 ![blurbox with three areas on a frame of Big Buck Bunny: a face pixelated, a head blurred, eyes covered by a black bar](https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/screenshot.png)
 
@@ -14,7 +17,7 @@ Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ## Requirements
 
-- Python 3.11 or newer
+- Python 3.11 or newer, except for the [ready-made programs](#download)
 - ffmpeg and ffprobe on `PATH` (they are separate programs, not installed
   with blurbox): the latest release is recommended, 5.1 is the minimum (see
   [ffmpeg versions](#ffmpeg-versions)). A full build is recommended, so the
@@ -22,8 +25,10 @@ Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
   libopus) are available. On Windows, e.g. the "full" build from
   [gyan.dev](https://www.gyan.dev/ffmpeg/builds/); on Linux, your
   distribution's `ffmpeg` package
-- Tk: included with Python on Windows; on Linux `pacman -S tk` (Arch) or
-  `apt install python3-tk` (Debian/Ubuntu)
+- Tk: included with Python on Windows and in the ready-made programs; on
+  Linux `pacman -S tk` (Arch) or `apt install python3-tk` (Debian/Ubuntu)
+- For [Finding areas with AI](#finding-areas-with-ai) only: a vision model,
+  run on this PC by Ollama or LM Studio, or a cloud provider's API
 
 ### ffmpeg versions
 
@@ -41,6 +46,20 @@ Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
   keep their source times whatever the ffmpeg.
 
 ## Installing
+
+### Download
+
+Every [release](https://github.com/raffaelemancuso/blurbox/releases/latest)
+has a ready-made program for Windows and one for Linux (64-bit), which need
+no Python: `blurbox-<version>-windows-x64.exe` and
+`blurbox-<version>-linux-x64`. Download one and start it. On Linux, make it
+executable first (`chmod +x blurbox-*-linux-x64`). ffmpeg and ffprobe must
+still be on `PATH`.
+
+Windows may warn that the program comes from an unknown publisher, since it
+is not signed: choose "More info", then "Run anyway".
+
+### With Python
 
 With [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/), which
 put the `blurbox` command on your `PATH` in an environment of its own:
@@ -110,6 +129,58 @@ shortcut stores absolute paths.
   (Ctrl+Shift+S under a new name), Ctrl+O opens a project. The video is found relative to the project file
   first, so a folder with both can be moved to another PC.
 
+## Finding areas with AI
+
+**Find with AI** in the toolbar (or AI → Find areas…) asks a vision model
+what to hide, and adds an area for each thing it finds:
+
+- **Look for**: faces; personal data (names, addresses, phone numbers,
+  e-mail addresses, ID and card numbers, signatures); number plates; or
+  screens and documents. The choice fills in the prompt, which can be
+  edited to ask for anything else, e.g. "the logo on the T-shirt".
+- **Frames**: the frame on screen, or the whole video at one frame every
+  N seconds (1 s by default). An object seen in consecutive frames becomes
+  one area, on from half a step before it is first seen to half a step after
+  it is last seen. One that moves a lot is split into several areas. With
+  the frame on screen only, the areas are on all the time.
+- **Effect**: blur by default, and each area can be changed afterwards.
+
+The areas are a first draft. Check them with Show effect, then move,
+resize or delete them as usual. A small model can miss an object or draw a
+loose box. Something that moves fast between two sampled frames can slip
+out of its area, so use a shorter step for fast movement.
+
+### Models and privacy
+
+Any service with an OpenAI-compatible chat API that accepts images works.
+Pick it in Provider, which fills in the API URL:
+
+| Provider | Where the frames go |
+|---|---|
+| Ollama (local), LM Studio (local) | nowhere: the model runs on this PC |
+| Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Mistral, Groq | that provider's servers |
+| Other (OpenAI-compatible) | the server at the URL you type (vLLM, llama.cpp, DeepSeek…) |
+
+With a cloud provider, every sampled frame is sent to its servers, under
+its terms. To keep the frames on your PC, install
+[Ollama](https://ollama.com/) and download a vision model:
+
+```sh
+ollama pull qwen3-vl:4b-instruct   # about 3 GB; qwen3-vl:8b-instruct draws tighter boxes
+```
+
+On a laptop GPU (RTX 4050) `qwen3-vl:4b-instruct` takes about 4 s a frame:
+a minute for a 30-second video at one frame every 2 s. Use the `-instruct`
+models. Ollama's plain `qwen3-vl` tags reason before they answer, and take
+about ten times longer. Cloud providers get four frames at a time.
+
+Provider, URL, model and API key are remembered for the next time in
+`%APPDATA%\blurbox\ai.json` on Windows and `~/.config/blurbox/ai.json` on
+Linux (readable only by you), never in project files. With the key field
+empty, the provider's usual environment variable is used:
+`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`OPENROUTER_API_KEY`, `MISTRAL_API_KEY` or `GROQ_API_KEY`.
+
 ## Output
 
 The render keeps the source's codec family (H.264, HEVC, VP9, AV1), bit depth
@@ -125,25 +196,32 @@ enough for HEVC sources.
 
 ```sh
 uv sync            # creates .venv with the dependencies and pytest
-uv run pytest      # the test suite, about 20 s
+uv run pytest      # the test suite, about 30 s
 ```
 
 `pyproject.toml` repeats the dependencies of the script's inline metadata
 (which `uv run --script` and the shortcut use); keep the two in sync.
+
+`tools/build_binary.py` builds the single-file program for the system it
+runs on (`uv run --with pyinstaller python tools/build_binary.py`); the
+publish workflow runs it on Windows and Linux for every release.
 
 `tools/make_screenshot.py` retakes `docs/screenshot.png` after a change to
 the interface; its docstring says how to make the clip it needs.
 
 The tests are in three files:
 
-- `tests/test_logic.py`: time parsing, areas, filtergraphs and the stream
-  plan, with no ffmpeg run
+- `tests/test_logic.py`: time parsing, areas, filtergraphs, the stream
+  plan, and the AI prefill (reading model replies, merging detections into
+  areas, the settings file, the request against a local stand-in server),
+  with no ffmpeg run
 - `tests/test_media.py`: builds small videos with ffmpeg once per session,
   then checks probing, frame reading against a plain sequential decode, the
   live preview against the real render frame by frame, 10-bit and HDR
   preservation, and the streams in rendered files
 - `tests/test_app.py`: drives the GUI through real Tk events (areas, ranges,
-  keys, seeking, projects); needs a display
+  keys, seeking, projects, the AI dialog and scan with a stand-in model);
+  needs a display
 
 Tests that need ffmpeg or a display are skipped when these are missing;
 `-m "not gui"` or `-m "not media"` deselects them explicitly.

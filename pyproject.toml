@@ -1,6 +1,6 @@
 [project]
 name = "blurbox"
-version = "0.3.0"
+version = "0.4.0"
 description = "Cover areas of a video with a black box, blur or pixelation: a desktop GUI around ffmpeg"
 readme = "README.md"
 license = "MIT"
@@ -15,7 +15,7 @@ dependencies = [
     "pillow>=10",
     "ttkbootstrap>=2.2.3",
 ]
-keywords = ["video", "ffmpeg", "blur", "pixelate", "redact", "anonymize", "gui"]
+keywords = ["video", "ffmpeg", "blur", "pixelate", "redact", "anonymize", "gui", "ai", "privacy"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Win32 (MS Windows)",
