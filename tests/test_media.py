@@ -143,6 +143,31 @@ def test_render_matches_live_preview(media, tmp_path, key):
         out_reader.close()
 
 
+@pytest.mark.parametrize("key", ["mp4", "ts"])
+def test_render_moves_a_moving_area_as_the_preview_does(media, tmp_path, key):
+    src = media[key]
+    out = tmp_path / "out.mp4"
+    face = Area(mode="black", ranges=[(0.3, 2.5)],
+                keys=[(0.5, 20, 20, 40, 40), (2.0, 200, 150, 80, 60)])
+    render(src, out, [face], crf=0)
+    info = bb.probe(src)
+    src_reader, out_reader = bb.FrameReader(src, info), bb.FrameReader(out, bb.probe(out))
+    try:
+        for t in [0.2, 0.5, 1.0, 1.25 + 1 / FPS, 2.0, 2.4]:
+            raw, ft = src_reader.get(t)
+            on = face.active(ft, 0.5 / info.fps)
+            preview = bb.apply_effects(raw, [(face, face.clipped(info.width, info.height, ft))]
+                                       if on else [])
+            rendered, _ = out_reader.get(t)
+            # Where the box is now, and where it was at the start
+            for x, y, w, h in [face.rect_at(ft), face.rect_at(0.5)]:
+                box = (x, y, x + w, y + h)
+                assert mean_diff(preview.crop(box), rendered.crop(box)) < 8, f"t={ft:.4f}"
+    finally:
+        src_reader.close()
+        out_reader.close()
+
+
 def test_black_box_is_black_and_stays_10_bit(media, tmp_path):
     src = need(media, "hdr")
     out = tmp_path / "out.mp4"

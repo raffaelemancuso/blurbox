@@ -245,22 +245,66 @@ class Area:
     ranges: list = field(default_factory=list)  # (start, end) s; empty = always
     # Cover the entire frame; x/y/w/h are kept, so turning it off restores them
     full: bool = False
+    # A moving area: its box (t, x, y, w, h) at times t, and in straight lines
+    # between them; x/y/w/h then hold the rectangle around its whole way
+    keys: list = field(default_factory=list)
+
+    def __post_init__(self):
+        if self.keys:
+            self.keys = sorted(tuple(k) for k in self.keys)
+            self._fit()
+
+    def _fit(self):
+        self.x, self.y = min(k[1] for k in self.keys), min(k[2] for k in self.keys)
+        self.w = max(k[1] + k[3] for k in self.keys) - self.x
+        self.h = max(k[2] + k[4] for k in self.keys) - self.y
 
     def active(self, t: float, pad: float) -> bool:
         return not self.ranges or any(s - pad <= t <= e + pad for s, e in self.ranges)
 
-    def clipped(self, width: int, height: int) -> tuple[int, int, int, int] | None:
-        """The rectangle clipped to the frame, or None if nothing is left."""
+    def rect_at(self, t: float) -> tuple[int, int, int, int]:
+        """The box at time `t`: a moving area's keys, in straight lines between
+        them and still before the first and after the last."""
+        k = self.keys
+        if not k:
+            return self.x, self.y, self.w, self.h
+        if t <= k[0][0]:
+            return k[0][1:]
+        for (t0, *a), (t1, *b) in zip(k, k[1:]):
+            if t <= t1:
+                f = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+                return tuple(round(p + (q - p) * f) for p, q in zip(a, b))
+        return k[-1][1:]
+
+    def set_at(self, t: float, x: int, y: int, w: int, h: int, near: float):
+        """Put the box at time `t`: a moving area gets a key there, or moves
+        its key within `near` s of it; a still area just moves."""
+        if not self.keys:
+            self.x, self.y, self.w, self.h = x, y, w, h
+            return
+        old = next((k for k in self.keys if abs(k[0] - t) <= near), None)
+        self.keys = sorted([k for k in self.keys if k is not old]
+                           + [(old[0] if old else t, x, y, w, h)])
+        self._fit()
+
+    def clipped(self, width: int, height: int,
+                t: float | None = None) -> tuple[int, int, int, int] | None:
+        """The rectangle clipped to the frame, or None if nothing is left; with
+        `t`, the box at that time."""
         if self.full:
             return 0, 0, width, height
-        x, y = min(max(self.x, 0), width - 1), min(max(self.y, 0), height - 1)
-        w, h = min(self.w, width - x), min(self.h, height - y)
+        x, y, w, h = self.rect_at(t) if t is not None else (self.x, self.y, self.w, self.h)
+        x, y = min(max(x, 0), width - 1), min(max(y, 0), height - 1)
+        w, h = min(w, width - x), min(h, height - y)
         return (x, y, w, h) if w >= 2 and h >= 2 else None
 
     def to_json(self) -> dict:
-        return {"x": self.x, "y": self.y, "w": self.w, "h": self.h, "full": self.full,
-                "effect": self.mode, "strength": self.strength,
-                "ranges": [[round(s, 4), round(e, 4)] for s, e in self.ranges]}
+        d = {"x": self.x, "y": self.y, "w": self.w, "h": self.h, "full": self.full,
+             "effect": self.mode, "strength": self.strength,
+             "ranges": [[round(s, 4), round(e, 4)] for s, e in self.ranges]}
+        if self.keys:
+            d["keys"] = [[round(t, 4), x, y, w, h] for t, x, y, w, h in self.keys]
+        return d
 
     @classmethod
     def from_json(cls, d: dict) -> "Area":
@@ -268,7 +312,9 @@ class Area:
         return cls(int(d.get("x", 0)), int(d.get("y", 0)), int(d.get("w", 0)), int(d.get("h", 0)),
                    mode if mode in MODES else "black", max(1, int(d.get("strength", 20))),
                    sorted((float(s), float(e)) for s, e in d.get("ranges", [])),
-                   bool(d.get("full", False)))
+                   bool(d.get("full", False)),
+                   [(float(t), int(x), int(y), int(w), int(h))
+                    for t, x, y, w, h in d.get("keys", [])])
 
     def label(self, i: int) -> str:
         eff = MODES[self.mode] + ("" if self.mode == "black" else f" {self.strength}")
@@ -277,6 +323,8 @@ class Area:
             size = "whole frame"
         else:
             size = f"{self.w}×{self.h} at {self.x},{self.y}" if self.w and self.h else "not drawn yet"
+            if self.keys:
+                size = f"moving ({len(self.keys)} keys) within {size}"
         return f"{i + 1}.  {eff},  {size},  {when}"
 
 
@@ -619,12 +667,38 @@ def apply_effects(img: Image.Image, items: list[Item]) -> Image.Image:
     return out
 
 
+def _moves(area: Area, info: VideoInfo, name: str) -> tuple[tuple[int, int, int, int],
+                                                              list[tuple[float, str]]]:
+    """A moving area's box at its first frame on, and the commands that move
+    the drawbox `name` to its box at each later frame where it changes: sent
+    half a frame early, in the filter's time, which counts from the file start."""
+    pad = 0.5 / info.fps
+    first = last = None
+    cmds = []
+    for s, e in area.ranges or [(0.0, info.duration)]:
+        for k in range(math.ceil((s - pad) * info.fps), math.floor((e + pad) * info.fps) + 1):
+            t = k / info.fps
+            r = area.clipped(info.width, info.height, t)
+            if r is None:  # off the frame: it stays where it was
+                continue
+            if last is None:
+                first = r
+            else:
+                changes = [f"{name} {c} {v}" for c, v, old in zip("xywh", r, last) if v != old]
+                if changes:
+                    cmds.append((t + info.offset - pad, ", ".join(changes)))
+            last = r
+    return first or area.clipped(info.width, info.height), cmds
+
+
 def build_filter(items: list[Item], info: VideoInfo) -> str:
     """Filtergraph whose output pad is [v]. Each effect runs once on the
     whole picture, and shows through a mask: black, with a white box for each
     of its areas, drawn only during the area's time ranges. One pass per
     effect, not per area: a chain per area copied the whole frame for each
-    area, and 227 areas took 3.4 s a frame at 1080p."""
+    area, and 227 areas took 3.4 s a frame at 1080p. A moving area's box is moved at each
+    frame by sendcmd commands: drawbox works out its position only once, and
+    an overlay per area took 39 ms a frame for 150 areas at 1080p."""
     pad = 0.5 / info.fps  # frames exactly at a rounded start/end count as inside
     try:
         top = (1 << av.VideoFormat(info.pix_fmt).components[0].bits) - 1
@@ -639,16 +713,24 @@ def build_filter(items: list[Item], info: VideoInfo) -> str:
     for i, ((mode, strength), members) in enumerate(effect_groups(items)):
         chain = ",".join(f"{n}={a}" for n, a in effect_chain(mode, info.width, info.height,
                                                              strength, info.full_range))
-        boxes = []
-        for area, (x, y, w, h) in members:
+        boxes, moves = [], {}
+        for j, (area, (x, y, w, h)) in enumerate(members):
             enable = ""
             if area.ranges:
                 expr = "+".join(f"between(t,{s + info.offset - pad:.4f},"
                                 f"{e + info.offset + pad:.4f})" for s, e in area.ranges)
                 enable = f":enable='{expr}'"
-            boxes.append(f"drawbox=x={x}:y={y}:w={w}:h={h}:c=white:t=fill{enable}")
+            name = "drawbox"
+            if area.keys:
+                name = f"drawbox@k{i}_{j}"
+                (x, y, w, h), cmds = _moves(area, info, name)
+                for t, cmd in cmds:
+                    moves.setdefault(round(t, 4), []).append(cmd)
+            boxes.append(f"{name}=x={x}:y={y}:w={w}:h={h}:c=white:t=fill{enable}")
+        send = "".join(f"{t:.4f} {', '.join(c)};" for t, c in sorted(moves.items()))
+        send = f"sendcmd=c='{send}'," if send else ""
         parts.append(f"[{cur}]split=3[b{i}][e{i}][m{i}];[e{i}]{chain}[f{i}];"
-                     f"[m{i}]format=yuv420p,lutyuv=y=0:u=0:v=0,{','.join(boxes)},"
+                     f"[m{i}]format=yuv420p,lutyuv=y=0:u=0:v=0,{send}{','.join(boxes)},"
                      f"{to_video}lutyuv={binary}[k{i}];[b{i}][f{i}][k{i}]maskedmerge[o{i}]")
         cur = f"o{i}"
     # The source pixel format, whatever format the filters negotiated
@@ -906,7 +988,7 @@ AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
                "model": "qwen3-vl:4b-instruct", "key": "",
                # Where Find areas starts; prompt "" stands for look_for's preset
                "look_for": "Faces", "prompt": "", "frames": "video", "step": "0.5",
-               "effect": "blur", "workers": str(AI_WORKERS), "follow": "on"}
+               "effect": "blur", "workers": str(AI_WORKERS), "follow": "on", "moving": "off"}
 
 
 def ai_prompt(s: dict) -> str:
@@ -920,7 +1002,8 @@ def ai_value_ok(k: str, v: str) -> bool:
         return {"look_for": lambda: v in AI_PRESETS, "frames": lambda: v in ("video", "frame"),
                 "effect": lambda: v in MODES, "step": lambda: 0 < float(v) < math.inf,
                 "workers": lambda: 1 <= int(v) <= AI_MAX_WORKERS,
-                "follow": lambda: v in ("on", "off")}.get(k, lambda: True)()
+                "follow": lambda: v in ("on", "off"),
+                "moving": lambda: v in ("on", "off")}.get(k, lambda: True)()
     except ValueError:
         return False
 
@@ -1135,8 +1218,8 @@ def _apart(last: Rect, b: Rect, gaps: int, follow: bool) -> float:
 
 
 def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, duration: float,
-                     width: int, height: int,
-                     follow: bool = True) -> list[tuple[Rect, tuple[float, float]]]:
+                     width: int, height: int, follow: bool = True,
+                     moving: bool = False) -> list[tuple]:
     """Turn the boxes found at each sample time into fixed areas: a box joins
     the track whose last box it is nearest to, the nearest pairs first (with
     `follow`: within a couple of box sizes, so a face that runs stays one
@@ -1146,8 +1229,18 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
     the next piece starts at the last box of the one before, so the object
     is covered on its way between them. Each area covers its track's boxes
     plus a margin, from half a step before its first sample to half a step
-    after its last."""
-    done, open_ = [], []  # tracks: {"boxes": [...], "first": t, "last": t, "missed": n}
+    after its last: (rect, (start, end)). With `moving`, a track is never
+    split, and comes with its keys, (t, x, y, w, h) per box plus the margin,
+    to move with its object: (rect, (start, end), keys), no keys for a track
+    of one box."""
+    def margin(b: Rect) -> Rect:
+        x, y, w, h = b
+        mx, my = round(w * MARGIN), round(h * MARGIN)
+        x0, y0 = max(x - mx, 0), max(y - my, 0)
+        return x0, y0, min(x + w + mx, width) - x0, min(y + h + my, height) - y0
+
+    # tracks: {"boxes": [...], "times": [...], "first": t, "last": t, "missed": n}
+    done, open_ = [], []
     for t, boxes in sorted(samples):
         # Every track and box that can go together, the nearest pairs first
         pairs = sorted((d, i, j) for i, tr in enumerate(open_) for j, b in enumerate(boxes)
@@ -1166,24 +1259,26 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
             best = boxes[match[i]]
             grown = tr["boxes"] + [best]
             _, _, uw, uh = _union(grown)
-            if uw * uh > MAX_GROWTH * sum(b[2] * b[3] for b in grown) / len(grown):
+            if not moving and uw * uh > MAX_GROWTH * sum(b[2] * b[3] for b in grown) / len(grown):
                 done.append(tr)
-                still_open.append({"boxes": [tr["boxes"][-1], best], "first": tr["last"],
-                                   "last": t} if follow else
-                                  {"boxes": [best], "first": t, "last": t})
+                still_open.append({"boxes": [tr["boxes"][-1], best], "times": [tr["last"], t],
+                                   "first": tr["last"], "last": t} if follow else
+                                  {"boxes": [best], "times": [t], "first": t, "last": t})
             else:
                 tr["boxes"], tr["last"], tr["missed"] = grown, t, 0
+                tr["times"].append(t)
                 still_open.append(tr)
-        open_ = still_open + [{"boxes": [b], "first": t, "last": t}
+        open_ = still_open + [{"boxes": [b], "times": [t], "first": t, "last": t}
                               for j, b in enumerate(boxes) if j not in match.values()]
     areas = []
     for tr in done + open_:
-        x, y, w, h = _union(tr["boxes"])
-        mx, my = round(w * MARGIN), round(h * MARGIN)
-        x0, y0 = max(x - mx, 0), max(y - my, 0)
-        x1, y1 = min(x + w + mx, width), min(y + h + my, height)
-        areas.append(((x0, y0, x1 - x0, y1 - y0),
-                      (max(tr["first"] - step / 2, 0.0), min(tr["last"] + step / 2, duration))))
+        rect = margin(_union(tr["boxes"]))
+        rng = (max(tr["first"] - step / 2, 0.0), min(tr["last"] + step / 2, duration))
+        if moving:
+            keys = [(t, *margin(b)) for t, b in zip(tr["times"], tr["boxes"])]
+            areas.append((rect, rng, keys if len(keys) > 1 else []))
+        else:
+            areas.append((rect, rng))
     return areas
 
 
@@ -1194,7 +1289,7 @@ def scan_times(duration: float, step: float) -> list[float]:
 
 def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list[float],
                step: float | None, cancel: threading.Event,
-               progress) -> list[tuple[Rect, tuple[float, float] | None]]:
+               progress) -> list[tuple[Rect, tuple[float, float] | None, list]]:
     """Ask the model in the settings `s` about the frames at `times` and turn
     its boxes into areas, each with its time range (None when `step` is None:
     one frame, so always on). Stops early once `cancel` is set; `progress`
@@ -1214,9 +1309,12 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
                 progress(min(100.0, (i + workers) / len(times) * 100))
     finally:
         reader.close()
+    moving = step is not None and s.get("moving", AI_DEFAULTS["moving"]) == "on"
     areas = merge_detections(samples, step or 1.0, info.duration, info.width, info.height,
-                             follow=s.get("follow", AI_DEFAULTS["follow"]) == "on")
-    return [(rect, None if step is None else rng) for rect, rng in areas]
+                             follow=s.get("follow", AI_DEFAULTS["follow"]) == "on",
+                             moving=moving)
+    # (rect, time range, keys): no keys for a still area
+    return [(a[0], None if step is None else a[1], a[2] if moving else []) for a in areas]
 
 
 class FrameReader:
@@ -1495,6 +1593,8 @@ class Timeline(tk.Canvas):
                                       fill=always if not cur.ranges else c.danger,
                                       outline=c.primary if editing else "",
                                       width=2 if editing else 0)
+            for t, *_ in cur.keys:  # a moving area's keys, where it was placed
+                self.create_line(self.x_of(t), 12, self.x_of(t), 30, fill=c.primary, width=2)
         self.draw_playhead()
 
     def draw_playhead(self):
@@ -1733,6 +1833,7 @@ class ScanChoices(tk.Toplevel):
         self.whole = tk.BooleanVar(value=s["frames"] == "video")
         self.step = tk.StringVar(value=s["step"])
         self.follow = tk.BooleanVar(value=s["follow"] == "on")
+        self.moving = tk.BooleanVar(value=s["moving"] == "on")
         self.mode = tk.StringVar(value=MODES[s["effect"]])
         box = tb.Combobox(body, textvariable=self.preset, values=list(AI_PRESETS),
                           state="readonly")
@@ -1756,6 +1857,12 @@ class ScanChoices(tk.Toplevel):
                                 "area that would grow too large hands over to the next on "
                                 "the way, so a face that runs stays covered between the "
                                 "frames asked about. Off: only boxes that overlap")
+        moving = tb.Checkbutton(body, text="Moving areas", variable=self.moving)
+        row(None, moving, sticky="w")
+        tb.ToolTip(moving, text="On: an object seen in several frames gets one area that "
+                                "moves with it, at every frame, in straight lines between "
+                                "the frames asked about, so it covers little more than the "
+                                "object. Off: an area stays still, around the object's way")
         row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
                                   state="readonly", width=14), sticky="w")
 
@@ -1777,7 +1884,8 @@ class ScanChoices(tk.Toplevel):
                 "prompt": "" if prompt == AI_PRESETS[self.preset.get()] else prompt,
                 "frames": "video" if self.whole.get() else "frame", "step": step,
                 "effect": next(k for k, v in MODES.items() if v == self.mode.get()),
-                "follow": "on" if self.follow.get() else "off"}
+                "follow": "on" if self.follow.get() else "off",
+                "moving": "on" if self.moving.get() else "off"}
 
 
 class AiSettingsWindow(ScanChoices):
@@ -2637,7 +2745,7 @@ class App:
         pad = 0.5 / self.info.fps
         items = []
         for a in self.areas:
-            rect = a.clipped(self.info.width, self.info.height)
+            rect = a.clipped(self.info.width, self.info.height, t)
             if rect and a.active(t, pad):
                 items.append((a, rect))
         return items
@@ -2728,8 +2836,18 @@ class App:
         self.canvas.delete("rect")
         if self.frame is None or self.loading:
             return
-        t = self.shown_time if self.shown_time is not None else self.pos.get()
+        t = self._now()
         pad = 0.5 / self.info.fps
+        cur = self.current()
+        if cur and cur.keys:  # a moving area's fields follow it
+            now = [str(v) for v in cur.rect_at(t)]
+            if [self.rect_vars[k].get() for k in "xywh"] != now:
+                self.syncing = True
+                try:
+                    for k, v in zip("xywh", now):
+                        self.rect_vars[k].set(v)
+                finally:
+                    self.syncing = False
         sel = set(self.area_list.curselection()) | {self.cur}
         # Selected areas last, on top, and the one being edited above them
         order = sorted(range(len(self.areas)), key=lambda i: (i == self.cur, i in sel))
@@ -2739,7 +2857,7 @@ class App:
                 continue
             if not self.outlines.get() and i not in sel:
                 continue  # the effect alone; still there to click on
-            x, y, w, h = (0, 0, self.info.width, self.info.height) if a.full else (a.x, a.y, a.w, a.h)
+            x, y, w, h = (0, 0, self.info.width, self.info.height) if a.full else a.rect_at(t)
             c = [self.offx + x * self.scale, self.offy + y * self.scale,
                  self.offx + (x + w) * self.scale, self.offy + (y + h) * self.scale]
             color = "#ff3030" if i in sel else "#ffd000"
@@ -2850,13 +2968,17 @@ class App:
             self.area_list.see(self.cur)
         self._sync_widgets()
 
+    def _now(self) -> float:
+        """The time of the frame on screen: where a moving area is edited."""
+        return self.shown_time if self.shown_time is not None else self.pos.get()
+
     def _sync_widgets(self):
         """Show the selected area in the widgets on the right."""
         a = self.current()
         self.syncing = True
         try:
-            for k in "xywh":
-                self.rect_vars[k].set(str(getattr(a, k)) if a else "0")
+            for k, v in zip("xywh", a.rect_at(self._now()) if a else (0, 0, 0, 0)):
+                self.rect_vars[k].set(str(v))
             self.full.set(bool(a and a.full))
             if a:
                 self.mode.set(a.mode)
@@ -2883,9 +3005,12 @@ class App:
         if a is None:
             return
         try:
-            a.x, a.y, a.w, a.h = (max(0, int(float(self.rect_vars[k].get()))) for k in "xywh")
+            rect = tuple(max(0, int(float(self.rect_vars[k].get()))) for k in "xywh")
         except ValueError:
-            pass  # half-typed number: keep the last valid one
+            rect = None  # half-typed number: keep the last valid one
+        # A moving area takes a key only when its box really changes
+        if rect and rect != tuple(a.rect_at(self._now())):
+            a.set_at(self._now(), *rect, near=0.5 / self.info.fps)
         a.mode = self.mode.get()
         a.strength = self._strength_or(a.strength)
         a.full = self.full.get()
@@ -3016,8 +3141,9 @@ class App:
         Whole-frame areas are left out: they would catch every click."""
         def inside(i):
             a = self.areas[i]
-            return (not a.full and a.w > 0 and a.h > 0 and not self._hidden(i)
-                    and a.x <= vx <= a.x + a.w and a.y <= vy <= a.y + a.h)
+            x, y, w, h = a.rect_at(self._now())
+            return (not a.full and w > 0 and h > 0 and not self._hidden(i)
+                    and x <= vx <= x + w and y <= vy <= y + h)
         if self.cur is not None and inside(self.cur):
             return self.cur
         return next((i for i in reversed(range(len(self.areas))) if inside(i)), None)
@@ -3028,10 +3154,13 @@ class App:
         corner), or None. Works anywhere along an edge, not only on the
         drawn squares."""
         a = self.current()
-        if self.frame is None or self.loading or not a or a.full or a.w <= 0 or a.h <= 0:
+        if self.frame is None or self.loading or not a or a.full:
             return None
-        left, top = self.offx + a.x * self.scale, self.offy + a.y * self.scale
-        right, bottom = left + a.w * self.scale, top + a.h * self.scale
+        x, y, w, h = a.rect_at(self._now())
+        if w <= 0 or h <= 0:
+            return None
+        left, top = self.offx + x * self.scale, self.offy + y * self.scale
+        right, bottom = left + w * self.scale, top + h * self.scale
         in_x = left - GRAB_PX <= cx <= right + GRAB_PX
         in_y = top - GRAB_PX <= cy <= bottom + GRAB_PX
         handle = ""
@@ -3087,16 +3216,16 @@ class App:
         # another area
         handle = self._handle_at(e.x, e.y)
         if handle:
-            a = self.areas[self.cur]
-            self.drag = ("resize", handle, (a.x, a.y, a.x + a.w, a.y + a.h))
+            x, y, w, h = self.areas[self.cur].rect_at(self._now())
+            self.drag = ("resize", handle, (x, y, x + w, y + h))
             return
         vx, vy = self._to_video(e.x, e.y)
         hit = self._area_at(vx, vy)
         if hit is not None:
             if hit != self.cur:
                 self.select_area(hit)
-            a = self.areas[hit]
-            self.drag = ("move", vx - a.x, vy - a.y)
+            x, y, _, _ = self.areas[hit].rect_at(self._now())
+            self.drag = ("move", vx - x, vy - y)
         else:
             a = self.current(create=True)
             if a.full:  # it has no rectangle to redraw: start a new area
@@ -3109,10 +3238,10 @@ class App:
         vx, vy = self._to_video(e.x, e.y)  # already clamped to the frame
         kind, a, b = self.drag
         if kind == "move":
-            area = self.areas[self.cur]
-            x = min(max(vx - a, 0), self.info.width - area.w)
-            y = min(max(vy - b, 0), self.info.height - area.h)
-            self.set_rect(x, y, area.w, area.h)
+            _, _, w, h = self.areas[self.cur].rect_at(self._now())
+            x = min(max(vx - a, 0), self.info.width - w)
+            y = min(max(vy - b, 0), self.info.height - h)
+            self.set_rect(x, y, w, h)
         elif kind == "resize":
             # Move only the grabbed edges; an edge stops short of the
             # opposite one instead of flipping the area over
@@ -3509,8 +3638,9 @@ class App:
             self.status.set("The AI found nothing to cover.")
         else:
             first = len(self.areas)
-            for (x, y, w, h), rng in result:
-                self.areas.append(Area(x, y, w, h, self.scan_mode, ranges=[rng] if rng else []))
+            for (x, y, w, h), rng, keys in result:
+                self.areas.append(Area(x, y, w, h, self.scan_mode, ranges=[rng] if rng else [],
+                                       keys=keys))
             self.select_area(first)
             n = len(result)
             self.status.set(f"The AI found {n} area{'s' * (n != 1)}: check them, "
@@ -3599,8 +3729,8 @@ def _cli_find(parser, a, video: Path, info: VideoInfo, s: dict) -> list[Area]:
              else f"the frames go to {urllib.parse.urlsplit(s['url']).hostname}")
     _say(f"Asking {s['model']} about {len(times)} frame{'s' * (len(times) != 1)} ({where})")
     found = scan_video(video, info, prompt, s, times, step, threading.Event(), _progress("Frames"))
-    return [Area(*rect, a.effect or s["effect"], ranges=[rng] if rng else [])
-            for rect, rng in found]
+    return [Area(*rect, a.effect or s["effect"], ranges=[rng] if rng else [], keys=keys)
+            for rect, rng, keys in found]
 
 
 def cli(argv: list[str]) -> int:

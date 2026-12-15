@@ -115,6 +115,14 @@ since a shortcut and the file type store absolute paths.
   stay on one of them. Delete deletes every selected area; Delete all
   (also Area → Delete all areas…) asks first, then deletes them all.
   Ctrl+Z (Area → Undo) brings back the areas of the last deletion or merge.
+- **Moving areas** (made by Find areas with Moving areas on) are listed as
+  "moving", with their keys: the box at given times, and in a straight line
+  between them. The timeline marks the selected one's keys. Drag or resize
+  it, or type its position, and it changes at the frame shown: the key at
+  that frame moves, or a new key is added there. Merging moving areas gives
+  one still area around their ways. An older blurbox opens a project with
+  moving areas as still areas around their ways, which cover more but
+  nothing less.
 - **Merging**: Area → Merge nearby areas… merges every group of areas whose
   rectangles overlap or come within a distance (20 px by default), and
   shows how many areas remain before it does. Area → Merge selected merges
@@ -195,6 +203,13 @@ what to hide, and adds an area for each thing it finds:
   instead of a new one every frame. When the area would grow too large,
   the next one starts where it ends, so the object stays covered on its way
   between the frames asked about. Off, only boxes that overlap join.
+- **Moving areas** (off by default): an object seen in several frames gets
+  one area that moves with it, its box at each frame asked about and in a
+  straight line between them, in the preview and the render alike, so it
+  covers little more than the object, where a still area covers its whole
+  way. Off by default for now: between the frames asked about the area
+  goes in a straight line, so a face that turns quickly can slip partly
+  out of it.
 - **Effect**: blur by default, and each area can be changed afterwards.
 
 The window starts from the defaults set in **AI → Settings…**, which also

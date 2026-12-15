@@ -116,6 +116,17 @@ def test_build_filter_single_area():
                   "[b0][f0][k0]maskedmerge[o0];[o0]format=yuv420p[v]")
 
 
+def test_build_filter_moves_a_moving_area_frame_by_frame():
+    a = Area(mode="black", ranges=[(0.0, 1.0)], keys=[(0.0, 10, 10, 20, 20), (1.0, 50, 10, 40, 20)])
+    fg = bb.build_filter([(a, a.clipped(320, 240))], info(fps=10.0, offset=0.5))
+    # The box drawn at the first frame, then moved by a command at each frame
+    # where it changes, half a frame early (times count from the file start)
+    assert "drawbox@k0_0=x=10:y=10:w=20:h=20:c=white:t=fill" in fg
+    assert "sendcmd=c='" in fg
+    assert "0.9500 drawbox@k0_0 x 30, drawbox@k0_0 w 30;" in fg
+    assert fg.count("drawbox@k0_0 x") == 10
+
+
 def test_build_filter_runs_each_effect_once_whatever_the_areas():
     items = [(Area(mode="blur", strength=5), (i, i, 10, 10)) for i in range(300)]
     items.append((Area(mode="black"), (0, 0, 5, 5)))
@@ -303,6 +314,51 @@ def test_parse_boxes_orders_clamps_and_drops():
     assert bb.parse_boxes(reply, 1000, 1000) == [(0, 100, 300, 300)]
 
 
+def moving(ranges=((0.5, 3.5),)) -> Area:
+    return Area(mode="black", ranges=list(ranges),
+                keys=[(1.0, 100, 50, 40, 20), (3.0, 200, 70, 60, 40)])
+
+
+def test_a_moving_area_goes_in_straight_lines_between_its_keys():
+    a = moving()
+    assert (a.x, a.y, a.w, a.h) == (100, 50, 160, 60)  # the rectangle around its way
+    assert a.rect_at(0.0) == (100, 50, 40, 20)  # before the first key: there
+    assert a.rect_at(2.0) == (150, 60, 50, 30)
+    assert a.rect_at(9.0) == (200, 70, 60, 40)
+    assert a.clipped(640, 360, 2.0) == (150, 60, 50, 30)
+    assert a.clipped(640, 360) == (100, 50, 160, 60)
+    still = Area(10, 20, 30, 40)
+    assert still.rect_at(5.0) == (10, 20, 30, 40)
+
+
+def test_a_moving_area_takes_a_key_where_it_is_moved():
+    a = moving()
+    a.set_at(2.0, 10, 10, 50, 30, near=0.02)  # between the keys: a new one
+    assert [k[0] for k in a.keys] == [1.0, 2.0, 3.0] and a.rect_at(2.0) == (10, 10, 50, 30)
+    assert (a.x, a.y) == (10, 10)
+    a.set_at(3.01, 300, 70, 60, 40, near=0.02)  # on a key: that key moves
+    assert a.keys[-1] == (3.0, 300, 70, 60, 40) and len(a.keys) == 3
+    still = Area(10, 20, 30, 40)
+    still.set_at(2.0, 1, 2, 3, 4, near=0.02)
+    assert (still.x, still.y, still.w, still.h, still.keys) == (1, 2, 3, 4, [])
+
+
+def test_a_moving_area_keeps_its_keys_in_a_project_file():
+    a = moving()
+    d = a.to_json()
+    # An older blurbox reads x/y/w/h only: the rectangle around the whole way
+    assert (d["x"], d["y"], d["w"], d["h"]) == (100, 50, 160, 60)
+    b = Area.from_json(json.loads(json.dumps(d)))
+    assert b.keys == a.keys and b.rect_at(2.0) == (150, 60, 50, 30)
+    assert "keys" not in Area(1, 2, 3, 4).to_json()
+    assert "moving" in a.label(0)
+
+
+def test_merging_moving_areas_gives_a_still_area_around_their_ways():
+    m = bb.merge_areas([moving(), Area(0, 0, 10, 10, "black")])
+    assert (m.x, m.y, m.w, m.h, m.keys) == (0, 0, 260, 110, [])
+
+
 def test_merge_follows_a_box_across_samples():
     still = (100, 100, 50, 50)
     areas = bb.merge_detections([(0.0, [still]), (1.0, [(105, 100, 50, 50)]), (2.0, [])],
@@ -363,6 +419,20 @@ def test_merge_pairs_the_nearest_boxes_first():
     assert sorted(r for _, r in areas) == [(0.0, 1.5), (0.0, 1.5)]
 
 
+def test_merge_can_make_moving_areas():
+    def at(t):
+        return (round(100 + 60 * t), 100, 40, 40)
+    run = [(float(t), [at(t)]) for t in range(4)] + [(0.0, [(500, 300, 40, 40)])]
+    areas = bb.merge_detections(run, 1.0, 10.0, 640, 360, moving=True)
+    (rect, rng, keys), = [a for a in areas if a[2]]
+    assert rng == (0.0, 3.5) and [k[0] for k in keys] == [0.0, 1.0, 2.0, 3.0]
+    face = Area(*rect, keys=keys)
+    # Only as large as the face plus its margin, wherever the face is
+    assert all(face.rect_at(i / 4)[2] == 48 for i in range(13))
+    assert all(covered([(face.rect_at(i / 4), rng)], at(i / 4), i / 4) for i in range(13))
+    assert [a[2] for a in areas if not a[2]] == [[]]  # seen once: a still area
+
+
 def test_merge_follows_only_a_box_of_about_the_same_size():
     face, crowd = (100, 100, 40, 40), (100, 100, 100, 100)  # same corner, 2.5 times larger
     areas = bb.merge_detections([(0.0, [face]), (1.0, [crowd])], 1.0, 10.0, 640, 360)
@@ -415,7 +485,7 @@ def test_ai_settings_hold_the_defaults_of_a_scan(tmp_path, monkeypatch):
     s = bb.load_ai_settings()
     assert ([s[k] for k in ("look_for", "prompt", "frames", "step", "effect", "workers")]
             == ["Faces", "", "video", "0.5", "blur", "4"])
-    assert s["follow"] == "on"
+    assert s["follow"] == "on" and s["moving"] == "off"
     bb.save_ai_settings({**s, "look_for": "Number plates", "frames": "frame", "step": "2.5",
                          "effect": "black", "workers": "2"})
     s = bb.load_ai_settings()
@@ -432,9 +502,9 @@ def test_ai_settings_out_of_range_fall_back_to_the_defaults(tmp_path, monkeypatc
     for workers in ("0", "x", "17"):
         bb.ai_settings_path().write_text(json.dumps({
             "look_for": "Cats", "frames": "some", "step": "-1", "effect": "glow",
-            "workers": workers, "follow": "yes"}), encoding="utf-8")
+            "workers": workers, "follow": "yes", "moving": 1}), encoding="utf-8")
         s = bb.load_ai_settings()
-        for k in ("look_for", "frames", "step", "effect", "workers", "follow"):
+        for k in ("look_for", "frames", "step", "effect", "workers", "follow", "moving"):
             assert s[k] == bb.AI_DEFAULTS[k]
 
 
@@ -572,6 +642,12 @@ def test_scan_video_follows_moving_objects_as_the_settings_say(media, monkeypatc
                                       {**bb.AI_DEFAULTS, "workers": "1", "follow": follow},
                                       times, 1.0, threading.Event(), lambda pct: None)
     assert (len(found["on"]), len(found["off"])) == (1, 3)
+    assert all(keys == [] for _, _, keys in found["on"])
+    seen = []
+    (rect, rng, keys), = bb.scan_video(media["mp4"], info, "faces",
+                                       {**bb.AI_DEFAULTS, "workers": "1", "moving": "on"},
+                                       times, 1.0, threading.Event(), lambda pct: None)
+    assert len(keys) == 3 and rng == pytest.approx((0.0, 2.5))
 
 
 def test_run_ffmpeg_ends_at_100_only_when_the_render_succeeds():

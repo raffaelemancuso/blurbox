@@ -563,6 +563,26 @@ def test_numbers_off_shows_only_the_areas_on_now_without_numbers(app):
     assert bb.load_settings()["numbers"] is True
 
 
+def test_a_moving_area_is_shown_and_edited_where_it_is_now(app):
+    app.areas.append(bb.Area(mode="black", ranges=[(0.0, 3.0)],
+                             keys=[(0.0, 10, 10, 40, 40), (2.0, 210, 110, 40, 40)]))
+    app._refresh_areas()
+    app.select_area(0)
+    app.seek(1.0)
+    wait_frame(app)
+    assert app._area_at(120, 70) == 0 and app._area_at(20, 20) is None
+    assert [app.rect_vars[k].get() for k in "xywh"] == ["110", "60", "40", "40"]
+    drag(app, (120, 70), (140, 70))
+    assert [k[0] for k in app.areas[0].keys] == [0.0, pytest.approx(1.0, abs=0.05), 2.0]
+    assert app.areas[0].rect_at(1.0) == (130, 60, 40, 40)
+    assert app.areas[0].rect_at(2.0) == (210, 110, 40, 40)  # the other keys stay
+    app.mode.set("blur")  # not a move: no new key
+    assert len(app.areas[0].keys) == 3
+    app.seek(2.0)
+    wait_frame(app)
+    assert [app.rect_vars[k].get() for k in "xywh"] == ["210", "110", "40", "40"]
+
+
 def test_outlines_off_leaves_only_the_effect_and_the_selected_area(app):
     for x in [10, 100, 200]:
         app.new_area()
@@ -700,7 +720,7 @@ def test_find_areas_starts_from_the_ai_settings(app):
     w = bb.AiWindow(app)
     assert w.preset.get() == "Number plates" and "plate" in w.prompt.get("1.0", "end").lower()
     assert (w.whole.get(), w.step.get(), w.mode.get()) == (False, "2", bb.MODES["pixelate"])
-    assert w.follow.get() is False
+    assert w.follow.get() is False and w.moving.get() is False
     w.preset.set("Faces")
     w._preset_chosen()
     assert "face" in w.prompt.get("1.0", "end").lower()
@@ -736,12 +756,13 @@ def test_ai_settings_window_saves_the_defaults(app, dialogs):
     w.mode.set(bb.MODES["black"])
     w.workers.set("2")
     w.follow.set(False)
+    w.moving.set(True)
     w._save()
     s = bb.load_ai_settings()
     assert ([s[k] for k in ("model", "look_for", "prompt", "frames", "step", "effect", "workers",
-                            "follow")]
+                            "follow", "moving")]
             == ["qwen3-vl:8b-instruct", "Screens and documents", "", "frame", "3", "black", "2",
-                "off"])
+                "off", "on"])
     assert not w.winfo_exists() and dialogs["errors"] == []
 
 
