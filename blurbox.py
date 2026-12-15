@@ -2041,27 +2041,36 @@ class ScanChoices(tk.Toplevel):
         tb.Entry(scope, textvariable=self.step, width=5).pack(side="left")
         tb.Label(scope, text="s").pack(side="left", padx=(4, 0))
         row("Frames", scope)
-        follow = tb.Checkbutton(body, text="Follow moving objects", variable=self.follow)
-        row(None, follow, sticky="w")
-        tb.ToolTip(follow, text="On: a box found within about two box sizes of where an "
-                                "object was one frame before continues its area, and an "
-                                "area that would grow too large hands over to the next on "
-                                "the way, so a face that runs stays covered between the "
-                                "frames asked about. Off: only boxes that overlap")
-        moving = tb.Checkbutton(body, text="Moving areas", variable=self.moving)
-        row(None, moving, sticky="w")
-        tb.ToolTip(moving, text="On: an object seen in several frames gets one area that "
-                                "moves with it, at every frame, in straight lines between "
-                                "the frames asked about, so it covers little more than the "
-                                "object. Off: an area stays still, around the object's way")
-        self.track_box = tb.Checkbutton(body, text="Follow them at every frame",
-                                        variable=self.track)
-        row(None, self.track_box, sticky="w", padx=(22, 0))
-        tb.ToolTip(self.track_box, text="On: between the frames asked about, each moving "
-                                        "area follows its object at every frame, by how it "
-                                        "looks, so it keeps covering an object that turns or "
-                                        "speeds up. Off: a straight line from one frame asked "
-                                        "about to the next")
+
+        def switch(text, var, tip, padx=0):
+            """A checkbox with a "?" beside it; both show `tip` on hover."""
+            line = tb.Frame(body)
+            box = tb.Checkbutton(line, text=text, variable=var)
+            box.pack(side="left")
+            mark = tb.Label(line, icon="question-circle", icon_only=True, padding=0,
+                            bootstyle="secondary", cursor="question_arrow")
+            mark.pack(side="left", padx=(4, 0))
+            for w in (box, mark):
+                tb.ToolTip(w, text=tip)
+            row(None, line, sticky="w", padx=(padx, 0))
+            return box
+
+        self.follow_box = switch(
+            "Follow moving objects", self.follow,
+            "On: a box found within about two box sizes of where an object was one frame "
+            "before continues its area, and an area that would grow too large hands over to "
+            "the next on the way, so a face that runs stays covered between the frames asked "
+            "about. Off: only boxes that overlap")
+        self.moving_box = switch(
+            "Moving areas", self.moving,
+            "On: an object seen in several frames gets one area that moves with it, at every "
+            "frame, in straight lines between the frames asked about, so it covers little more "
+            "than the object. Off: an area stays still, around the object's way")
+        self.track_box = switch(
+            "Follow them at every frame", self.track,
+            "On: between the frames asked about, each moving area follows its object at every "
+            "frame, by how it looks, so it keeps covering an object that turns or speeds up. "
+            "Off: a straight line from one frame asked about to the next", padx=22)
         self.moving.trace_add("write", lambda *_: self._moving_changed())
         self._moving_changed()
         row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),

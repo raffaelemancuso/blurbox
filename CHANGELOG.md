@@ -5,6 +5,7 @@ What changed in each version. On a release, the version's section becomes the no
 ## Unreleased
 
 **New**
+- A "?" beside Follow moving objects, Moving areas and Follow them at every frame, in AI → Settings and in Find areas, explains each switch on hover
 - Test speed, in AI → Settings: asks the model as filled in about a few frames of the open video, and says how long a frame takes and about how long Find areas would take on the whole video
 - A button and the Home key go back to the start of the video
 - Moving areas follow their object at every frame between the frames asked about ("Follow them at every frame", on by default), by how it looks, and meet the model's box at each frame asked about, so a face that turns or speeds up stays covered; off, they go in a straight line. It takes about 3 s per minute of video for each object on screen at once. blurbox now needs numpy

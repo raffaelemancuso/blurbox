@@ -730,6 +730,26 @@ def test_find_areas_starts_from_the_ai_settings(app):
     w.destroy()
 
 
+def tooltip_of(app, widget) -> str:
+    """Hover `widget` and return the text of the tooltip that shows."""
+    widget.event_generate("<Enter>")
+    pump(app, 0.5)
+    texts = [label.cget("text") for top in widget.winfo_children()  # the tip's window
+             if isinstance(top, tk.Toplevel) for label in top.winfo_children()]
+    widget.event_generate("<Leave>")
+    pump(app)
+    return " ".join(texts)
+
+
+def test_find_areas_switches_have_a_question_mark_with_their_tooltip(app):
+    w = bb.AiWindow(app)
+    for box, words in ((w.follow_box, "two box sizes"), (w.moving_box, "moves with it"),
+                       (w.track_box, "by how it looks")):
+        mark = next(c for c in box.master.winfo_children() if c is not box)
+        assert words in tooltip_of(app, mark)
+    w.destroy()
+
+
 def test_find_areas_asks_the_saved_model_and_changes_no_setting(app, monkeypatch):
     bb.save_ai_settings({**bb.load_ai_settings(), "provider": "OpenAI",
                          "url": "https://api.openai.com/v1", "model": "gpt-x", "key": "sk-o"})
