@@ -98,6 +98,7 @@ THEMES = {False: "bootstrap-light", True: "bootstrap-dark"}  # by "dark theme" o
 VIDEO_BG = "#18191c"  # around the frame, dark in either theme like a video player's
 SIDEBAR_WRAP = 300  # wrap width (px) of the notes in the sidebar
 SHORTCUTS = [
+    ("Space", "Play / pause (no sound)"),
     ("← / →", "Back / forward 1 s"),
     ("Shift+← / Shift+→", "Back / forward 1 frame"),
     ("I / O", "Current time into Start / End"),
@@ -1797,6 +1798,9 @@ class App:
         self.loading = False
         self.loading_after = None
         self.repeat_after = None
+        self.playing = False
+        self.play_after = None
+        self.play_from = (0.0, 0.0)  # clock and video time where playback started
         self.redraw_pending = False
         self.syncing = False  # filling the widgets from an area: ignore traces
         self.scrubbing = False  # timeline being dragged
@@ -1951,6 +1955,12 @@ class App:
 
         seek = tb.Frame(player, padding=(6, 6))
         seek.pack(fill="x")
+        self.play_btn = tb.Button(seek, icon="play-fill", icon_only=True, bootstyle="ghost",
+                                  command=self.toggle_play)
+        self.play_btn.pack(side="left")
+        tb.ToolTip(self.play_btn, text="Play / pause (Space). Plays here, without sound, with "
+                                       "the areas and, with Show effect on, their effects; "
+                                       "frames are skipped when the PC cannot keep up")
         for icon, step, frame, tip in [
                 ("chevron-double-left", -1, False, "Back 1 s (←), hold to repeat"),
                 ("chevron-left", -1, True, "Back 1 frame (Shift+←), hold to repeat"),
@@ -2049,6 +2059,7 @@ class App:
         r.bind("<Control-S>", lambda e: self.save_project(ask=True))
         r.bind("<Control-o>", lambda e: self.open_project())
         r.bind("<Control-z>", lambda e: self._key(e, self.undo_last))
+        r.bind("<space>", self._space)
         for key, step in [("Left", -1), ("Right", 1)]:
             r.bind(f"<{key}>", lambda e, s=step: self._key(e, lambda: self.step(s), arrows=True))
             r.bind(f"<Shift-{key}>", lambda e, s=step:
@@ -2309,6 +2320,7 @@ class App:
     # Seeking --------------------------------------------------------------
 
     def seek(self, t: float):
+        self.pause()
         if self.info:
             self.pos.set(min(max(t, 0), self.info.duration))
             self._show_time()
@@ -2352,7 +2364,8 @@ class App:
     def _show_loading(self):
         self.loading_after = None
         # While scrubbing, intermediate frames are more useful than a placeholder
-        if self.shown_gen != self.gen and not self.scrubbing and not self.loading:
+        if (self.shown_gen != self.gen and not self.scrubbing and not self.loading
+                and not self.playing):
             self.loading = True
             self.render_canvas()
 
@@ -3068,6 +3081,59 @@ class App:
         self.render_canvas()
         if not self.scrubbing:
             self._snap()
+        if self.playing and self.play_after is None:
+            if self.shown_time is None:  # a frame that failed: stop rather than spin
+                self.pause()
+            else:
+                due = self.shown_time + 1 / self.info.fps - self._play_clock()
+                self.play_after = self.root.after(max(1, round(due * 1000)), self._play_next)
+
+    # Playback -------------------------------------------------------------
+
+    def _space(self, event):
+        # A focused button or check box acts on Space itself; fields take it as text
+        if not isinstance(event.widget, (tk.Button, ttk.Button, ttk.Checkbutton,
+                                         ttk.Radiobutton, ttk.Combobox, tk.Listbox)):
+            self._key(event, self.toggle_play)
+
+    def toggle_play(self):
+        if self.playing:
+            self.pause()
+        elif self.info:
+            if self.pos.get() >= self.info.duration - 1 / self.info.fps:
+                self.seek(0)  # from the end: start over
+            self.playing = True
+            self.play_from = (time.monotonic(), self.pos.get())
+            self.play_btn.configure(icon="pause-fill")
+            self._play_next()
+
+    def pause(self):
+        if not self.playing:
+            return
+        self.playing = False
+        if self.play_after:
+            self.root.after_cancel(self.play_after)
+            self.play_after = None
+        self.play_btn.configure(icon="play-fill")
+
+    def _play_clock(self) -> float:
+        """The video time playback has reached, in real time."""
+        start, at = self.play_from
+        return at + time.monotonic() - start
+
+    def _play_next(self):
+        """Ask for the frame at the time reached: the reader decodes forward
+        to it, so frames the PC cannot show in time are skipped."""
+        self.play_after = None
+        if not self.playing:
+            return
+        t = self._play_clock()
+        if t >= self.info.duration:
+            t = self.info.duration
+            self.pause()  # this one is the last frame
+        self.pos.set(t)
+        self._show_time()
+        self.request_frame()
 
     def _finished(self, rc, msg, out: Path):
         self._set_busy(False)
@@ -3154,6 +3220,7 @@ class App:
             self.cancel()
         elif not self._confirm_discard():
             return
+        self.pause()
         for after_id in (self.poll_after, self.loading_after, self.repeat_after):
             if after_id:
                 self.root.after_cancel(after_id)

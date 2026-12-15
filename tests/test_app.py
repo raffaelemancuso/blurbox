@@ -841,3 +841,52 @@ def test_merge_selected_areas(app, dialogs):
     app._area_selected(None)
     app.merge_selected()
     assert len(app.areas) == 2 and "two or more" in app.status.get()
+
+
+# Playback -------------------------------------------------------------------
+
+def test_play_moves_the_playhead_in_real_time_and_pause_stops_it(app):
+    app.seek(0.5)
+    wait_frame(app)
+    app.toggle_play()
+    assert app.playing
+    pump(app, 0.6)
+    assert 0.3 < app.pos.get() - 0.5 < 0.8  # about 0.6 s, a frame or two behind
+    app.toggle_play()
+    assert not app.playing
+    wait_frame(app)
+    t = app.pos.get()
+    pump(app, 0.3)
+    assert app.pos.get() == pytest.approx(t, abs=TOL)
+
+
+def test_play_stops_at_the_end_and_starts_over_from_there(app):
+    app.seek(app.info.duration - 0.2)
+    wait_frame(app)
+    app.toggle_play()
+    pump(app, 0.8)
+    assert not app.playing and app.pos.get() > app.info.duration - 2 * TOL
+    app.toggle_play()
+    assert app.playing and app.pos.get() < 0.2
+    app.toggle_play()
+
+
+def test_a_seek_pauses_playback(app):
+    app.toggle_play()
+    pump(app, 0.1)
+    app.step(1)
+    assert not app.playing
+
+
+def test_space_plays_except_on_a_button_or_a_text_field(app):
+    class Event:
+        def __init__(self, widget):
+            self.widget = widget
+    app._space(Event(app.canvas))
+    assert app.playing
+    app._space(Event(app.play_btn))  # the button acts on Space itself
+    assert app.playing
+    app._space(Event(app.rect_boxes[0]))  # typing
+    assert app.playing
+    app._space(Event(app.canvas))
+    assert not app.playing

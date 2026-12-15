@@ -123,6 +123,11 @@ since a shortcut and the file type store absolute paths.
   exact pixel.
 - **Seeking**: click or drag the timeline, use the step buttons (hold them
   to repeat), or the keys ←/→ (1 s) and Shift+←/→ (one frame).
+- **Play** (the ▶ button or Space) plays the video in the window, without
+  sound, with the areas and, with Show effect on, their effects. It keeps
+  real time by skipping the frames the PC cannot show in time: a 1080p
+  60 fps HEVC video with 227 areas showed about 10 frames a second with
+  Show effect on, 18 with it off. Space again, or any seek, pauses.
 - **Time ranges**: I and O put the current time in Start and End, Enter adds
   the range, a double-click on a range (in the list or on the timeline) edits
   it, and Cancel or Esc discards the edit. The timeline shows the selected
