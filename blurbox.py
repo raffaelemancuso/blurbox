@@ -100,6 +100,7 @@ VIDEO_BG = "#18191c"  # around the frame, dark in either theme like a video play
 SIDEBAR_WRAP = 300  # wrap width (px) of the notes in the sidebar
 SHORTCUTS = [
     ("Space", "Play / pause (no sound)"),
+    ("Home", "Back to the start"),
     ("← / →", "Back / forward 1 s"),
     ("Shift+← / Shift+→", "Back / forward 1 frame"),
     ("I / O", "Current time into Start / End"),
@@ -1984,6 +1985,10 @@ class App:
 
         seek = tb.Frame(player, padding=(6, 6))
         seek.pack(fill="x")
+        self.start_btn = tb.Button(seek, icon="skip-start-fill", icon_only=True,
+                                   bootstyle="ghost", command=lambda: self.seek(0))
+        self.start_btn.pack(side="left")
+        tb.ToolTip(self.start_btn, text="Back to the start (Home)")
         self.play_btn = tb.Button(seek, icon="play-fill", icon_only=True, bootstyle="ghost",
                                   command=self.toggle_play)
         self.play_btn.pack(side="left")
@@ -2089,6 +2094,7 @@ class App:
         r.bind("<Control-o>", lambda e: self.open_project())
         r.bind("<Control-z>", lambda e: self._key(e, self.undo_last))
         r.bind("<space>", self._space)
+        r.bind("<Home>", lambda e: self._key(e, lambda: self.seek(0), arrows=True))
         for key, step in [("Left", -1), ("Right", 1)]:
             r.bind(f"<{key}>", lambda e, s=step: self._key(e, lambda: self.step(s), arrows=True))
             r.bind(f"<Shift-{key}>", lambda e, s=step:

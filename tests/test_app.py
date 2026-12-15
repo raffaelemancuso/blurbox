@@ -892,6 +892,16 @@ def test_a_seek_pauses_playback(app):
     assert not app.playing
 
 
+def test_back_to_the_start_with_the_button_or_home(app):
+    app.seek(1.0)
+    wait_frame(app)
+    app.toggle_play()
+    app.start_btn.invoke()
+    assert app.pos.get() == 0 and not app.playing
+    assert "<Key-Home>" in app.root.bind()
+    assert ("Home", "Back to the start") in bb.SHORTCUTS
+
+
 def test_space_plays_except_on_a_button_or_a_text_field(app):
     class Event:
         def __init__(self, widget):

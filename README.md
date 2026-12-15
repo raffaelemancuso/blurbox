@@ -128,7 +128,8 @@ since a shortcut and the file type store absolute paths.
   video's pixels show as sharp squares, so an edge can be placed on the
   exact pixel.
 - **Seeking**: click or drag the timeline, use the step buttons (hold them
-  to repeat), or the keys ←/→ (1 s) and Shift+←/→ (one frame).
+  to repeat), or the keys ←/→ (1 s) and Shift+←/→ (one frame). The ⏮
+  button or Home goes back to the start.
 - **Play** (the ▶ button or Space) plays the video in the window, without
   sound, with the areas and, with Show effect on, their effects. It keeps
   real time by skipping the frames the PC cannot show in time: a 1080p
