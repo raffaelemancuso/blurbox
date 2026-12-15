@@ -291,7 +291,9 @@ runs on (`uv run --with pyinstaller python tools/build_binary.py`; add
 Linux for every release.
 
 `tools/make_screenshot.py` retakes `docs/screenshot.png` after a change to
-the interface; its docstring says how to make the clip it needs.
+the interface, on a hidden desktop, so no window shows while it runs;
+`--dialogs DIR` also saves the AI settings, Find areas and Merge nearby
+areas windows. Its docstring says how to make the clip it needs.
 
 The tests are in four files:
 
