@@ -87,7 +87,7 @@ uv run --script blurbox.py [video | project.json]
 
 On Windows, `blurbox_shortcut.ps1` creates `blurbox.lnk`,
 a shortcut that starts the tool without a console window; add `-Desktop` for
-a copy on the Desktop. Drop a video or a project onto the shortcut to open
+a copy on the Desktop, `-StartMenu` for one in the Start menu. Drop a video or a project onto the shortcut to open
 it. Rerun the script after reinstalling uv or moving this folder, since a
 shortcut stores absolute paths.
 

@@ -7,8 +7,9 @@
 # Usage:
 #   .\blurbox_shortcut.ps1                 # shortcut in this folder
 #   .\blurbox_shortcut.ps1 -Desktop        # also one on the Desktop
+#   .\blurbox_shortcut.ps1 -StartMenu      # also one in the Start menu
 
-param([switch]$Desktop)
+param([switch]$Desktop, [switch]$StartMenu)
 
 $ErrorActionPreference = "Stop"
 
@@ -21,6 +22,10 @@ $icon = Join-Path $PSScriptRoot "docs\logo.ico"
 $targets = @(Join-Path $PSScriptRoot "blurbox.lnk")
 if ($Desktop) {
     $targets += Join-Path ([Environment]::GetFolderPath("Desktop")) "Blurbox.lnk"
+}
+if ($StartMenu) {
+    # The user's own Start menu folder: no administrator rights needed
+    $targets += Join-Path ([Environment]::GetFolderPath("Programs")) "Blurbox.lnk"
 }
 
 $shell = New-Object -ComObject WScript.Shell
