@@ -43,7 +43,7 @@ def run(*args) -> int:
 
 def test_find_writes_a_project_the_gui_reads(video, asked):
     assert run("find", video) == 0
-    _, areas, candidates = bb.read_project(video.parent / "clip_blurbox.json")
+    _, areas, candidates = bb.read_project(video.parent / "clip.blurbox")
     assert len(areas) == 1 and areas[0].mode == "blur"
     assert areas[0].ranges == [pytest.approx((0.0, 2.5))]
     assert candidates[0].resolve() == video.resolve()
@@ -62,12 +62,12 @@ def test_find_at_one_time_gives_always_on_areas(video, asked, tmp_path):
 def test_find_with_nothing_found_exits_3_and_writes_nothing(video, monkeypatch, capsys):
     monkeypatch.setattr(bb, "detect", lambda *a: [])
     assert run("find", video) == 3
-    assert not (video.parent / "clip_blurbox.json").exists()
+    assert not (video.parent / "clip.blurbox").exists()
     assert "nothing" in capsys.readouterr().err.lower()
 
 
 def test_find_refuses_to_overwrite_without_force(video, asked):
-    out = video.parent / "clip_blurbox.json"
+    out = video.parent / "clip.blurbox"
     out.write_text("mine", encoding="utf-8")
     assert run("find", video) == 1 and out.read_text(encoding="utf-8") == "mine"
     assert asked == []  # refused before asking the model
@@ -137,7 +137,7 @@ def test_render_a_project(video, monkeypatch, capsys):
     cmds, real = [], bb.run_ffmpeg
     monkeypatch.setattr(bb, "run_ffmpeg", lambda cmd, *a, **k: cmds.append(cmd) or real(cmd, *a, **k))
     assert run("find", video) == 0
-    assert run("render", video.parent / "clip_blurbox.json", "--quality", "30") == 0
+    assert run("render", video.parent / "clip.blurbox", "--quality", "30") == 0
     out = video.parent / "clip_covered.mp4"
     assert out.stat().st_size > 0 and bb.probe(out).duration == pytest.approx(3, abs=0.1)
     assert cmds[0][cmds[0].index("-crf") + 1] == "30"
@@ -148,7 +148,7 @@ def test_render_a_project(video, monkeypatch, capsys):
 def test_render_a_video_in_one_go(video, asked):
     out = video.parent / "out.mkv"
     assert run("render", video, "--look-for", "number-plates", "-o", out) == 0
-    assert out.stat().st_size > 0 and not (video.parent / "clip_blurbox.json").exists()
+    assert out.stat().st_size > 0 and not (video.parent / "clip.blurbox").exists()
     assert asked[0][0] == bb.AI_PRESETS["Number plates"]
 
 
@@ -160,10 +160,16 @@ def test_render_refuses_its_input_and_an_existing_output(video, asked):
     assert out.read_bytes() == b"mine" and asked == []
 
 
+def test_render_an_older_json_project(video):
+    assert run("find", video) == 0
+    old = (video.parent / "clip.blurbox").rename(video.parent / "clip_blurbox.json")
+    assert run("render", old) == 0  # read as a project, not as a video to scan
+
+
 def test_render_reports_a_missing_video(video, capsys):
     assert run("find", video) == 0
     video.rename(video.parent / "moved.mp4")
-    assert run("render", video.parent / "clip_blurbox.json") == 1
+    assert run("render", video.parent / "clip.blurbox") == 1
     assert "clip.mp4" in capsys.readouterr().err
 
 

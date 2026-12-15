@@ -1,0 +1,37 @@
+# Changelog
+
+What changed in each version. On a release, the version's section becomes the notes of its GitHub release (`.github/workflows/publish.yml`): add the changes under "Unreleased" as they are made, and rename that heading to `## X.Y.Z (YYYY-MM-DD)` before tagging. One line per paragraph or bullet, since GitHub shows every line break of a release's notes. Versions before 0.4.0 are described in their [GitHub releases](https://github.com/raffaelemancuso/blurbox/releases).
+
+## Unreleased
+
+**New**
+- Projects are saved as `.blurbox` files (JSON inside); the `.json` projects of earlier versions still open, in the window and with `blurbox render`
+- Windows: `blurbox_shortcut.ps1 -FileType` opens `.blurbox` files in blurbox with a double click, and `-StartMenu` puts blurbox in the Start menu
+
+**Fixed**
+- A render with a few hundred areas, as an AI scan can make, did not start on Windows: its command passed the length Windows allows, and the window stayed on "Rendering…" with a Cancel that did nothing. ffmpeg now reads the filtergraph from a file, and a render whose ffmpeg cannot start ends with the error
+
+**Changed**
+- blurbox follows the latest ffmpeg only: rendering needs ffmpeg 9 or later, and an older one is refused with a message that names it
+- A clearer tooltip for the ffmpeg button
+
+## 0.4.1 (2026-12-15)
+
+`uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.
+
+**Fixed**
+- Pixelate: with ffmpeg 9.1 the rendered blocks no longer matched the preview. Both now use ffmpeg's `pixelize` filter, so they match with any ffmpeg
+
+## 0.4.0 (2026-12-15)
+
+`uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.
+
+Let AI find what to cover, and run blurbox from the command line.
+
+**New**
+- **Find with AI** (AI → Find areas…): a vision model looks for faces, personal data, number plates, screens and documents, or anything you describe, in the frame on screen or in the whole video at one frame every N seconds. blurbox adds an area for each thing found, on while it is seen. It works with Ollama or LM Studio on your PC, where the frames stay, or with Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Mistral, Groq and any OpenAI-compatible server
+- Command line: `blurbox find video.mp4 --look-for faces` writes a project, `blurbox render` renders it, or renders a video in one go with `--look-for`
+- Ready-made programs that need no Python, on every release: `blurbox-<version>-windows-x64.exe`, `blurbox-<version>-linux-x64`, and `blurbox-cli-<version>-windows-x64.exe` for the command line on Windows
+
+**Changed**
+- The render progress reaches 100% when ffmpeg succeeds

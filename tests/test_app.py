@@ -456,6 +456,30 @@ def test_render_refuses_an_old_ffmpeg(app, dialogs, monkeypatch):
     assert not app.working and "ffmpeg 9" in dialogs["errors"][0]
 
 
+def test_save_suggests_a_blurbox_file(app, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(bb.filedialog, "asksaveasfilename", lambda **k: seen.update(k))
+    app.save_project(ask=True)
+    assert seen["initialfile"] == f"{app.video.stem}.blurbox"
+    assert seen["defaultextension"] == ".blurbox"
+
+
+def test_a_project_given_at_start_opens_as_a_project(app, dialogs, tk_root, tmp_path):
+    """What a double click on a .blurbox file does."""
+    app.new_area()
+    app.full.set(True)
+    dialogs["save_as"] = str(tmp_path / "p.blurbox")
+    assert app.save_project(ask=True)
+    window = tk.Toplevel(tk_root)
+    window.geometry("1100x850+-20000+-20000")
+    other = bb.App(window, str(tmp_path / "p.blurbox"))
+    try:
+        assert other.project == tmp_path / "p.blurbox" and len(other.areas) == 1
+    finally:
+        other.saved = other._snapshot()
+        other.close()
+
+
 # Zoom and pan ---------------------------------------------------------------
 
 def under(app, x, y):

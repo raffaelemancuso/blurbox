@@ -2,7 +2,7 @@ name: publish
 
 # Pushing a tag vX.Y.Z publishes that version to PyPI, once the tests pass,
 # and creates its GitHub release with single-file executables for Windows
-# and Linux. No token for PyPI: PyPI trusts this workflow (trusted
+# and Linux, and the version's section of CHANGELOG.md as its notes. No token for PyPI: PyPI trusts this workflow (trusted
 # publishing), through the "pypi" environment named in the project's
 # publisher settings on PyPI.
 
@@ -18,8 +18,26 @@ jobs:
   tests:
     uses: ./.github/workflows/tests.yml
 
+  # First, so a version without notes stops before anything is published
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The release notes, from this version's section of CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '/^## / { on = ($2 == v); next } on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section '## ${version} (date)'"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+
   publish:
-    needs: tests
+    needs: [tests, notes]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -67,15 +85,21 @@ jobs:
           path: dist/blurbox-*-*-*
 
   release:
-    needs: [publish, binaries]
+    needs: [publish, binaries, notes]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: binary-*
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes dist/*
+      - uses: actions/download-artifact@v8
+        with:
+          name: notes
+      - run: >
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          --title "blurbox ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*
         env:
           GH_TOKEN: ${{ github.token }}

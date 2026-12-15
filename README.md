@@ -70,7 +70,7 @@ pipx install blurbox
 Then start it, optionally with a video or a project file to open:
 
 ```sh
-blurbox [video | project.json]
+blurbox [video | project.blurbox]
 ```
 
 On Windows the command starts without a console window.
@@ -78,14 +78,16 @@ On Windows the command starts without a console window.
 ## Running from a source checkout
 
 ```sh
-uv run --script blurbox.py [video | project.json]
+uv run --script blurbox.py [video | project.blurbox]
 ```
 
 On Windows, `blurbox_shortcut.ps1` creates `blurbox.lnk`,
 a shortcut that starts the tool without a console window; add `-Desktop` for
-a copy on the Desktop, `-StartMenu` for one in the Start menu. Drop a video or a project onto the shortcut to open
-it. Rerun the script after reinstalling uv or moving this folder, since a
-shortcut stores absolute paths.
+a copy on the Desktop, `-StartMenu` for one in the Start menu, `-FileType`
+to open `.blurbox` projects with a double click (for your Windows user only,
+no administrator rights needed). Drop a video or a project onto the shortcut
+to open it. Rerun the script after reinstalling uv or moving this folder,
+since a shortcut and the file type store absolute paths.
 
 ## Using it
 
@@ -122,9 +124,11 @@ shortcut stores absolute paths.
   only seeks.
 - **Show effect** (E) draws every active area's effect on the frame, using
   the same ffmpeg filters as the render.
-- **Projects**: Ctrl+S saves the areas, quality and position as JSON
-  (Ctrl+Shift+S under a new name), Ctrl+O opens a project. The video is found relative to the project file
-  first, so a folder with both can be moved to another PC.
+- **Projects**: Ctrl+S saves the areas, quality and position in a
+  `.blurbox` file, JSON inside (Ctrl+Shift+S under a new name), Ctrl+O opens
+  a project; the `.json` projects of blurbox 0.4.1 and older open too. The
+  video is found relative to the project file first, so a folder with both
+  can be moved to another PC.
 
 ## Finding areas with AI
 
@@ -186,8 +190,8 @@ environment variable is used, and only with the provider's own URL:
 The same work without the window, for scripts or a folder of videos:
 
 ```sh
-blurbox find video.mp4 --look-for faces       # asks the AI, writes video_blurbox.json
-blurbox render video_blurbox.json             # writes video_covered.mp4
+blurbox find video.mp4 --look-for faces       # asks the AI, writes video.blurbox
+blurbox render video.blurbox                  # writes video_covered.mp4
 blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
 ```
 

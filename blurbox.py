@@ -9,7 +9,7 @@ ffmpeg; works on Windows and Linux (needs ffmpeg and ffprobe on PATH, and
 Tk: on Arch `pacman -S tk`, on Debian/Ubuntu `apt install python3-tk`).
 
 Usage:
-    uv run --script blurbox.py [video | project.json]
+    uv run --script blurbox.py [video | project.blurbox]
 
 Areas: drag on the frame to draw the selected area, drag inside any area to
 select and move it, drag an edge or corner of the selected area to resize
@@ -43,7 +43,7 @@ The render keeps the source's codec family (H.264, HEVC, VP9, AV1), bit
 depth and colour metadata (HDR included), all audio tracks, subtitles and
 chapters, converting whatever the chosen container cannot hold.
 
-A project (.json) saves the video path, areas, quality and position;
+A project (.blurbox, JSON inside) saves the video path, areas, quality and position;
 Ctrl+S saves, Ctrl+O opens. The video is looked up relative to the project
 file first, then by its absolute path.
 """
@@ -187,7 +187,9 @@ VIDEO_TYPES = [
     ("Video", "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
     ("All files", "*.*"),
 ]
-PROJECT_TYPES = [("Blurbox project", "*.json"), ("All files", "*.*")]
+# .json: the projects of blurbox 0.4.1 and older, still opened
+PROJECT_SUFFIXES = (".blurbox", ".json")
+PROJECT_TYPES = [("Blurbox project", "*.blurbox *.json"), ("All files", "*.*")]
 OUTPUT_TYPES = [("MP4", "*.mp4"), ("Matroska", "*.mkv"), ("QuickTime", "*.mov"), ("WebM", "*.webm")]
 MODES = {"black": "Black box", "blur": "Blur", "pixelate": "Pixelate"}
 
@@ -1496,7 +1498,7 @@ class App:
             v.trace_add("write", lambda *_: self.editing is not None and self.timeline.redraw())
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_after = root.after(POLL_MS, self._poll)
-        if path and path.lower().endswith(".json"):
+        if path and path.lower().endswith(PROJECT_SUFFIXES):
             self.open_project(path)
         elif path:
             self.open_video(path)
@@ -1874,7 +1876,7 @@ class App:
         if ask or path is None:
             path = filedialog.asksaveasfilename(
                 title="Save project", initialdir=self.video.parent,
-                initialfile=f"{self.video.stem}_blurbox.json", defaultextension=".json",
+                initialfile=f"{self.video.stem}.blurbox", defaultextension=".blurbox",
                 filetypes=PROJECT_TYPES)
             if not path:
                 return False
@@ -2802,7 +2804,7 @@ def cli(argv: list[str]) -> int:
                           "project, which blurbox render or the blurbox window can open.")
     find.add_argument("input", type=Path, metavar="VIDEO")
     find.add_argument("-o", "--output", type=Path, metavar="PROJECT",
-                      help="the project file to write (default: <video>_blurbox.json)")
+                      help="the project file to write (default: <video>.blurbox)")
     render = sub.add_parser("render", help="render a project, or find and render a video",
                             description="Render a project; or, given a video and --look-for or "
                             "--prompt, find what to cover and render it in one go.")
@@ -2844,7 +2846,7 @@ def cli(argv: list[str]) -> int:
         _say(f"blurbox: {problem}")
         return 1
 
-    project = a.command == "render" and a.input.suffix.lower() == ".json"
+    project = a.command == "render" and a.input.suffix.lower() in PROJECT_SUFFIXES
     asks = not project
     if a.command == "render" and not project and not (a.look_for or a.prompt):
         parser.error("a video to render needs --look-for or --prompt; or give a project")
@@ -2861,7 +2863,7 @@ def cli(argv: list[str]) -> int:
         else:
             video = a.input
             crf = a.quality if a.command == "render" and a.quality is not None else 18
-        out = a.output or (video.parent / f"{video.stem}_blurbox.json" if a.command == "find"
+        out = a.output or (video.parent / f"{video.stem}.blurbox" if a.command == "find"
                            else default_output(video))
         if out.resolve() == video.resolve():
             _say("The output would replace the video: choose another file.")
