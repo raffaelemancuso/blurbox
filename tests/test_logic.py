@@ -221,3 +221,40 @@ def test_available_encoders_parses_ffmpeg_listing(monkeypatch):
         assert bb.available_encoders() == {"libx264", "aac"}  # not the legend's "="
     finally:
         bb.available_encoders.cache_clear()
+
+
+# AI prefill -----------------------------------------------------------------
+
+def test_parse_boxes_reads_json_in_any_wrapping():
+    reply = 'Found:\n```json\n[{"label": "face", "box_2d": [100, 200, 300, 400]}]\n```'
+    assert bb.parse_boxes(reply, 1000, 500) == [(200, 50, 200, 100)]
+    assert bb.parse_boxes("[]", 1000, 500) == []
+    assert bb.parse_boxes("No faces here.", 1000, 500) == []
+
+
+def test_parse_boxes_orders_clamps_and_drops():
+    reply = '[{"box_2d": [400, 300, 100, -50]}, {"box_2d": [10, 10, 10, 900]}, {"label": "x"}]'
+    assert bb.parse_boxes(reply, 1000, 1000) == [(0, 100, 300, 300)]
+
+
+def test_merge_follows_a_box_across_samples():
+    still = (100, 100, 50, 50)
+    areas = bb.merge_detections([(0.0, [still]), (1.0, [(105, 100, 50, 50)]), (2.0, [])],
+                                step=1.0, duration=10.0, width=640, height=360)
+    assert len(areas) == 1
+    (x, y, w, h), (s, e) = areas[0]
+    assert (s, e) == (0.0, 1.5)
+    assert x <= 100 and y <= 100 and x + w >= 155 and y + h >= 150  # union plus margin
+
+
+def test_merge_splits_far_moves_and_separate_objects():
+    left, right = (0, 0, 40, 40), (500, 300, 40, 40)
+    areas = bb.merge_detections([(0.0, [left, right]), (1.0, [right]), (2.0, [left])],
+                                step=1.0, duration=2.0, width=640, height=360)
+    assert sorted(r for _, r in areas) == [(0.0, 0.5), (0.0, 1.5), (1.5, 2.0)]
+
+
+def test_merge_splits_a_track_that_sweeps_the_frame():
+    walk = [(float(t), [(t * 20, 0, 40, 40)]) for t in range(10)]  # overlaps step to step
+    areas = bb.merge_detections(walk, 1.0, 10.0, 640, 360)
+    assert len(areas) > 1 and all(w < 240 for (_, _, w, _), _ in areas)

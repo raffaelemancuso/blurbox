@@ -520,6 +520,84 @@ def build_render_cmd(src: Path, out: Path, filtergraph: str, stream_args: list[s
             "-map_metadata", "0", "-progress", "pipe:1", "-nostats", str(out)]
 
 
+# AI prefill -----------------------------------------------------------------
+
+Rect = tuple[int, int, int, int]  # x, y, w, h in video pixels
+LINK_IOU = 0.3  # a box this close to a track's last box continues the track
+MAX_GROWTH = 4  # split a track whose union passes this many times its mean box area
+MARGIN = 0.1  # grow each area by this share of its size on every side
+
+
+def parse_boxes(text: str, width: int, height: int) -> list[Rect]:
+    """The boxes in a model's reply: a JSON list of {"box_2d": [ymin, xmin,
+    ymax, xmax]} scaled 0-1000, possibly inside prose or a code fence."""
+    try:
+        items = json.loads(text[text.index("["):text.rindex("]") + 1])
+    except ValueError:  # no brackets, or not JSON
+        return []
+    boxes = []
+    for item in items if isinstance(items, list) else []:
+        b = item.get("box_2d") if isinstance(item, dict) else None
+        if not (isinstance(b, list) and len(b) == 4
+                and all(isinstance(v, (int, float)) for v in b)):
+            continue
+        y0, y1 = sorted(min(max(v, 0), 1000) for v in (b[0], b[2]))
+        x0, x1 = sorted(min(max(v, 0), 1000) for v in (b[1], b[3]))
+        x, y = round(x0 * width / 1000), round(y0 * height / 1000)
+        w, h = round(x1 * width / 1000) - x, round(y1 * height / 1000) - y
+        if w >= 2 and h >= 2:
+            boxes.append((x, y, w, h))
+    return boxes
+
+
+def _union(boxes: list[Rect]) -> Rect:
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    return x0, y0, max(b[0] + b[2] for b in boxes) - x0, max(b[1] + b[3] for b in boxes) - y0
+
+
+def _iou(a: Rect, b: Rect) -> float:
+    iw = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    ih = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    inter = max(iw, 0) * max(ih, 0)
+    return inter / (a[2] * a[3] + b[2] * b[3] - inter)
+
+
+def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, duration: float,
+                     width: int, height: int) -> list[tuple[Rect, tuple[float, float]]]:
+    """Turn the boxes found at each sample time into fixed areas: a box joins
+    the track whose last box it overlaps most, a track ends at the first
+    sample without its object, and one that moves too far for a single
+    rectangle is split. Each area covers its track's boxes plus a margin,
+    from half a step before its first sample to half a step after its last."""
+    done, open_ = [], []  # tracks: {"boxes": [...], "first": t, "last": t}
+    for t, boxes in sorted(samples):
+        unused, still_open = list(boxes), []
+        for tr in open_:
+            best = max(unused, key=lambda b: _iou(tr["boxes"][-1], b), default=None)
+            if best is None or _iou(tr["boxes"][-1], best) < LINK_IOU:
+                done.append(tr)
+                continue
+            unused.remove(best)
+            grown = tr["boxes"] + [best]
+            _, _, uw, uh = _union(grown)
+            if uw * uh > MAX_GROWTH * sum(b[2] * b[3] for b in grown) / len(grown):
+                done.append(tr)
+                still_open.append({"boxes": [best], "first": t, "last": t})
+            else:
+                tr["boxes"], tr["last"] = grown, t
+                still_open.append(tr)
+        open_ = still_open + [{"boxes": [b], "first": t, "last": t} for b in unused]
+    areas = []
+    for tr in done + open_:
+        x, y, w, h = _union(tr["boxes"])
+        mx, my = round(w * MARGIN), round(h * MARGIN)
+        x0, y0 = max(x - mx, 0), max(y - my, 0)
+        x1, y1 = min(x + w + mx, width), min(y + h + my, height)
+        areas.append(((x0, y0, x1 - x0, y1 - y0),
+                      (max(tr["first"] - step / 2, 0.0), min(tr["last"] + step / 2, duration))))
+    return areas
+
+
 class FrameReader:
     """Decode frames in-process, keeping the file open between requests.
     A step forward continues decoding from where the last request stopped,
