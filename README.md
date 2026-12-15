@@ -91,6 +91,9 @@ since a shortcut and the file type store absolute paths.
 
 ## Using it
 
+- **Opening**: File → Open video… or Open project…, or drop a video or a
+  `.blurbox` project onto the window. With unsaved changes, blurbox first
+  asks whether to save them; with several files dropped, it opens the first.
 - **Layout**: the frame and its timeline on the left, the areas and the
   selected one's settings in the sidebar on the right (drag the divider to
   resize it), files, zoom, quality, GPU and Render in the toolbar, messages in the

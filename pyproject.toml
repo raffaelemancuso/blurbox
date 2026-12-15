@@ -13,6 +13,7 @@ dependencies = [
     "av>=18",
     "darkdetect>=0.8",
     "pillow>=10",
+    "tkinterdnd2>=0.7",
     "ttkbootstrap>=2.2.3",
 ]
 keywords = ["video", "ffmpeg", "blur", "pixelate", "redact", "anonymize", "gui", "ai", "privacy"]

@@ -890,3 +890,48 @@ def test_space_plays_except_on_a_button_or_a_text_field(app):
     assert app.playing
     app._space(Event(app.canvas))
     assert not app.playing
+
+
+# Drag and drop --------------------------------------------------------------
+
+class Drop:
+    """A <<Drop>> event: tkdnd hands the paths over as a Tcl list."""
+    def __init__(self, *paths):
+        self.data = " ".join("{%s}" % p for p in paths)
+
+
+def test_the_window_takes_dropped_files(app):
+    assert app.root.bind("<<Drop>>")
+
+
+def test_dropping_a_video_opens_it(app, dialogs, media, tmp_path):
+    video = tmp_path / "a clip with spaces.mkv"
+    shutil.copy(media["mkv"], video)
+    app._drop(Drop(video))
+    assert app.video == video
+
+
+def test_dropping_a_project_opens_it(app, dialogs, media, tmp_path):
+    app.new_area()
+    app.set_rect(10, 10, 20, 20)
+    dialogs["save_as"] = str(tmp_path / "p.blurbox")
+    assert app.save_project()
+    app.open_video(str(media["mkv"]))
+    app._drop(Drop(tmp_path / "p.blurbox"))
+    assert app.project == tmp_path / "p.blurbox" and len(app.areas) == 1
+
+
+def test_dropping_on_unsaved_changes_asks_first(app, dialogs, media):
+    app.new_area()
+    app.set_rect(10, 10, 20, 20)
+    dialogs["discard"] = None  # Cancel
+    app._drop(Drop(media["mkv"]))
+    assert app.video == media["mp4"]
+    dialogs["discard"] = False  # Don't save
+    app._drop(Drop(media["mkv"]))
+    assert app.video == media["mkv"]
+
+
+def test_dropping_several_files_opens_the_first_and_says_so(app, dialogs, media):
+    app._drop(Drop(media["mkv"], media["ts"]))
+    assert app.video == media["mkv"] and "2 files" in app.status.get()

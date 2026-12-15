@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["av>=18", "darkdetect>=0.8", "pillow>=10", "ttkbootstrap>=2.2.3"]
+# dependencies = ["av>=18", "darkdetect>=0.8", "pillow>=10", "tkinterdnd2>=0.7",
+#                 "ttkbootstrap>=2.2.3"]
 # ///
 """Cover fixed areas of a video with a black box, a blur or pixelation, each
 all the time or only during chosen time ranges. GUI wrapper around
@@ -1846,10 +1847,15 @@ class App:
             v.trace_add("write", lambda *_: self.editing is not None and self.timeline.redraw())
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_after = root.after(POLL_MS, self._poll)
-        if path and path.lower().endswith(PROJECT_SUFFIXES):
-            self.open_project(path)
-        elif path:
-            self.open_video(path)
+        try:  # files dropped on the window open as with File > Open
+            from tkinterdnd2 import DND_FILES, TkinterDnD
+            TkinterDnD.require(root)
+            root.drop_target_register(DND_FILES)
+            root.dnd_bind("<<Drop>>", self._drop)
+        except (ImportError, RuntimeError, tk.TclError):
+            pass  # no drag and drop here: the menus still open files
+        if path:
+            self.open_path(path)
 
     # UI layout ------------------------------------------------------------
 
@@ -2195,6 +2201,24 @@ class App:
         self.strength_box.config(state="disabled" if mode == "black" else "normal")
 
     # Video and frames -----------------------------------------------------
+
+    def open_path(self, path: str):
+        """Open a video or a project, as File > Open would: asking first
+        only if the work open has unsaved changes."""
+        if path.lower().endswith(PROJECT_SUFFIXES):
+            self.open_project(path)
+        elif not self._refuse_while_working() and self._confirm_discard():
+            self.open_video(path)
+
+    def _drop(self, event):
+        paths = self.root.tk.splitlist(event.data)
+        if not paths:
+            return
+        before = (self.video, self.project)
+        self.open_path(paths[0])
+        if len(paths) > 1 and (self.video, self.project) != before:
+            self.status.set(f"{len(paths)} files dropped: opened the first, "
+                            f"{Path(paths[0]).name}. Drop one at a time.")
 
     def choose_video(self):
         if not self._confirm_discard():

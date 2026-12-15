@@ -11,6 +11,7 @@ What changed in each version. On a release, the version's section becomes the no
 - A Numbers switch (N), remembered: off, the frame shows only the areas covering it, without their numbers, and the selected one, so many areas found by AI no longer hide the picture
 - Area → Merge nearby areas… and Merge selected (select several areas in the list with Ctrl+click or Shift+click): fewer, larger areas, each covering the rectangle around its pieces during all their time ranges. Ctrl+Z undoes the last merge
 - Play / pause (Space): the video plays in the window, without sound, with the areas and their effects, in real time
+- Drop a video or a `.blurbox` project onto the window to open it; with unsaved changes, blurbox asks first
 - Windows: `blurbox_shortcut.ps1 -FileType` opens `.blurbox` files in blurbox with a double click, and `-StartMenu` puts blurbox in the Start menu
 
 **Fixed**
