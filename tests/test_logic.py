@@ -660,6 +660,19 @@ def test_scan_video_without_tk(media, monkeypatch):
 
 
 @pytest.mark.media
+def test_scan_video_moves_the_progress_at_every_frame_answered(media, monkeypatch):
+    # Ollama answering one request at a time took 80 s for a batch of four:
+    # the bar must not wait for the whole batch
+    import threading
+    monkeypatch.setattr(bb, "detect", lambda img, p, s: [])
+    info = bb.probe(media["mp4"])
+    done = []
+    bb.scan_video(media["mp4"], info, "faces", {**bb.AI_DEFAULTS, "workers": "4"},
+                  [0.0, 0.5, 1.0, 1.5], 0.5, threading.Event(), done.append)
+    assert done[:3] == [25, 50, 75] and done[-1] == 100
+
+
+@pytest.mark.media
 def test_scan_video_tracks_moving_areas_between_the_frames_asked_about(tmp_path, monkeypatch):
     import threading
 

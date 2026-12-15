@@ -71,7 +71,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -1476,8 +1476,12 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
                 if cancel.is_set():
                     break
                 frames = [f for t in times[i:i + workers] if (f := reader.get(t))]
-                found = pool.map(lambda f: detect(f[0], prompt, s), frames)
-                samples += [(t, boxes) for (_, t), boxes in zip(frames, found)]
+                jobs = [pool.submit(detect, img, prompt, s) for img, _ in frames]
+                # Each answer moves the bar: a server that answers one request at
+                # a time (Ollama by default) takes a whole batch's time otherwise
+                for k, _ in enumerate(as_completed(jobs), start=1):
+                    progress(min(share, (i + k) / len(times) * share))
+                samples += [(t, job.result()) for (_, t), job in zip(frames, jobs)]
                 progress(min(share, (i + workers) / len(times) * share))
     finally:
         reader.close()
