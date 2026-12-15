@@ -336,41 +336,22 @@ def test_merge_splits_a_track_that_sweeps_the_frame():
     assert len(areas) > 1 and all(w < 240 for (_, _, w, _), _ in areas)
 
 
-@pytest.fixture
-def fake_api():
-    """A local OpenAI-style server: records each request and answers with
-    `reply` as the message content, or as the raw body if `status` != 200;
-    first with each (status, body) in `fail`, if any."""
-    import http.server
-    import threading
+def test_the_models_of_a_server_are_listed(fake_api):
+    fake_api.models = ["zeta-vl", "alpha-vl", "zeta-vl"]
+    s = {**bb.AI_DEFAULTS, "provider": "Other (OpenAI-compatible)",
+         "url": fake_api.url + "/v1/", "key": "sk-1"}
+    assert bb.list_models(s) == ["alpha-vl", "zeta-vl"]
+    assert fake_api.requests[-1]["path"] == "/v1/models"
+    assert fake_api.requests[-1]["auth"] == "Bearer sk-1"
 
-    class State:
-        reply, status, requests, fail = "[]", 200, [], []
 
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            State.requests.append({"path": self.path, "auth": self.headers.get("Authorization"),
-                                   "body": body})
-            status, raw = State.fail.pop(0) if State.fail else (State.status, State.reply)
-            out = (json.dumps({"choices": [{"message": {"content": raw}}]})
-                   if status == 200 else raw).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Retry-After", "0")  # retries in tests need no wait
-            self.send_header("Content-Length", str(len(out)))
-            self.end_headers()
-            self.wfile.write(out)
-
-        def log_message(self, *a):
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    State.url = f"http://127.0.0.1:{server.server_address[1]}"
-    State.requests, State.fail = [], []
-    yield State
-    server.shutdown()
+@pytest.mark.parametrize("status, body, error", [(404, "no", OSError),
+                                                 (200, '{"models": 3}', ValueError),
+                                                 (200, "not json", ValueError)])
+def test_a_server_that_cannot_list_its_models_raises(fake_api, status, body, error):
+    fake_api.status, fake_api.reply = status, body
+    with pytest.raises(error):
+        bb.list_models({**bb.AI_DEFAULTS, "url": fake_api.url})
 
 
 def test_ai_settings_roundtrip(tmp_path, monkeypatch):

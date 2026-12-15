@@ -34,6 +34,17 @@ def dialogs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_model_list(request, monkeypatch):
+    """AI > Settings asks its server for the models, in a thread. Unless a
+    test brings the fake server, the answer is at once and asks no server:
+    a request to a closed port takes about 2 s on Windows, and a thread that
+    outlives its test can free a closed window's tkinter variables while no
+    main loop runs, which tkinter reports as an error."""
+    if "fake_api" not in request.fixturenames:
+        monkeypatch.setattr(bb, "list_models", lambda s, timeout=10: [])
+
+
+@pytest.fixture(autouse=True)
 def own_settings(tmp_path, monkeypatch):
     """Settings files of the test's own, never the user's."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
@@ -727,6 +738,27 @@ def test_ai_settings_window_fills_the_url_of_a_provider(app):
     w.provider.set("Other (OpenAI-compatible)")
     w._provider_chosen()
     assert w.url.get() == "http://my-server:8000/v1"  # left for the user to type
+    w.destroy()
+
+
+def test_ai_settings_window_lists_the_models_of_the_server(app, fake_api):
+    fake_api.models = ["qwen3-vl:8b-instruct", "claude-opus-5-5"]
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "Other (OpenAI-compatible)",
+                         "url": fake_api.url + "/v1"})
+    w = bb.AiSettingsWindow(app)
+
+    def wait_note(text):
+        end = time.time() + 10  # a refused connection takes about 2 s on Windows
+        while text not in w.models_note.cget("text") and time.time() < end:
+            pump(app, 0.05)
+        return w.models_note.cget("text")
+
+    assert "2 models" in wait_note("2 models")
+    assert w.model_box.cget("values") == ("claude-opus-5-5", "qwen3-vl:8b-instruct")
+    w.model.set("a name of one's own")  # typing still works
+    w.url.set("http://127.0.0.1:9/v1")  # nothing listens there
+    assert "Could not list" in wait_note("Could not list")
+    assert w.model.get() == "a name of one's own"
     w.destroy()
 
 

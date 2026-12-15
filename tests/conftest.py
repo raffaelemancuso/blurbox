@@ -85,3 +85,51 @@ def media(tmp_path_factory) -> dict[str, Path]:
                "-c:v", "libx265", "-x265-params", "log-level=error",
                "-c:a", "pcm_s16le", "-shortest", m["hdr"])
     return m
+
+
+@pytest.fixture
+def fake_api():
+    """A local OpenAI-style server: records each request and answers with
+    `reply` as the message content, or as the raw body if `status` != 200;
+    first with each (status, body) in `fail`, if any. GET /models lists
+    `models`, or answers `reply` as the raw body if it was changed."""
+    import http.server
+    import threading
+
+    class State:
+        reply, status, requests, fail, models = "[]", 200, [], [], []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            State.requests.append({"path": self.path, "auth": self.headers.get("Authorization"),
+                                   "body": body})
+            status, raw = State.fail.pop(0) if State.fail else (State.status, State.reply)
+            out = (json.dumps({"choices": [{"message": {"content": raw}}]})
+                   if status == 200 else raw).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Retry-After", "0")  # retries in tests need no wait
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def do_GET(self):  # the list of models
+            State.requests.append({"path": self.path, "auth": self.headers.get("Authorization")})
+            out = (json.dumps({"object": "list", "data": [{"id": m} for m in State.models]})
+                   if State.reply == "[]" else State.reply).encode()
+            self.send_response(State.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    State.url = f"http://127.0.0.1:{server.server_address[1]}"
+    State.requests, State.fail, State.models = [], [], []
+    yield State
+    server.shutdown()

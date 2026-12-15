@@ -199,6 +199,11 @@ Pick it in Provider, in AI → Settings…, which fills in the API URL:
 | Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Mistral, Groq | that provider's servers |
 | Other (OpenAI-compatible) | the server at the URL you type (vLLM, llama.cpp, DeepSeek…) |
 
+The Model box lists the models the server offers: blurbox asks for them
+(the API's `GET /models`) when the settings open and whenever the URL or
+the key changes, and says how many it found or why it could not list
+them. Pick one, or type a name the server does not list.
+
 With a cloud provider, every sampled frame is sent to its servers, under
 its terms. To keep the frames on your PC, install
 [Ollama](https://ollama.com/) and download a vision model:

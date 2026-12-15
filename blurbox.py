@@ -979,6 +979,31 @@ def save_ai_settings(s: dict):
     os.chmod(path, 0o600)
 
 
+def ai_headers(s: dict) -> dict:
+    """The headers of a request to the server in the settings `s`: its key,
+    or the provider's usual key variable, sent only to the provider's own URL."""
+    base, env = AI_PROVIDERS.get(s.get("provider"), ("", ""))
+    own = env and s["url"].rstrip("/") == base
+    key = s.get("key") or (os.environ.get(env, "") if own else "")
+    headers = {"Content-Type": "application/json", "User-Agent": "blurbox"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
+def list_models(s: dict, timeout: float = 10) -> list[str]:
+    """The models the server in the settings `s` offers, sorted, from its
+    OpenAI-style GET /models. Raises OSError when it cannot be reached or
+    refuses, ValueError when its answer is not a list of models."""
+    req = urllib.request.Request(s["url"].rstrip("/") + "/models", headers=ai_headers(s))
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read())
+    try:
+        return sorted({str(m["id"]) for m in data["data"]})
+    except (KeyError, TypeError) as e:
+        raise ValueError("its answer is not a list of models") from e
+
+
 def detect(img: Image.Image, prompt: str, s: dict) -> list["Rect"]:
     """Ask the model in the settings `s` for the boxes of what `prompt`
     describes in `img`, through an OpenAI-compatible chat API."""
@@ -995,13 +1020,7 @@ def detect(img: Image.Image, prompt: str, s: dict) -> list["Rect"]:
         {"type": "text", "text": AI_INSTRUCTION.format(
             prompt=prompt.strip(),
             box=AI_BOX_Y_FIRST if "gemini" in s["model"].lower() else AI_BOX_X_FIRST)}]}]}
-    base, env = AI_PROVIDERS.get(s.get("provider"), ("", ""))
-    # The provider's usual key variable, sent only to the provider's own URL
-    own = env and s["url"].rstrip("/") == base
-    key = s.get("key") or (os.environ.get(env, "") if own else "")
-    headers = {"Content-Type": "application/json", "User-Agent": "blurbox"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
+    headers = ai_headers(s)
     url = s["url"].rstrip("/") + "/chat/completions"
     retries = 0
     while True:
@@ -1730,7 +1749,11 @@ class AiSettingsWindow(ScanChoices):
         box.bind("<<ComboboxSelected>>", lambda e: self._provider_chosen())
         row("Provider", box)
         row("API URL", tb.Entry(body, textvariable=self.url))
-        row("Model", tb.Entry(body, textvariable=self.model))
+        self.model_box = tb.Combobox(body, textvariable=self.model)
+        row("Model", self.model_box)
+        self.models_note = tb.Label(body, bootstyle="secondary", wraplength=440,
+                                    justify="left")
+        row(None, self.models_note, sticky="w")
         row("API key", tb.Entry(body, textvariable=self.key, show="•"))
         self.where = tb.Label(body, bootstyle="secondary", wraplength=440, justify="left")
         row(None, self.where, sticky="w")
@@ -1754,6 +1777,51 @@ class AiSettingsWindow(ScanChoices):
         tb.Button(buttons, text="Save", bootstyle="primary",
                   command=self._save).pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda e: self.destroy())
+        self.models_gen, self.models_after = 0, None
+        for var in (self.url, self.key):  # a new server, or a key it may need
+            var.trace_add("write", lambda *_: self._list_models_soon())
+        self._list_models()
+
+    def _list_models_soon(self):
+        """List the models once the URL or key has not changed for a moment."""
+        if self.models_after:
+            self.after_cancel(self.models_after)
+        self.models_after = self.after(600, self._list_models)
+
+    def _list_models(self):
+        """Fill the Model list with the server's models, asked in the
+        background so the window never waits; a name can still be typed."""
+        self.models_after = None
+        self.models_gen += 1
+        gen, out = self.models_gen, {}
+        s = {"provider": self.provider.get(), "url": self.url.get().strip(),
+             "key": self.key.get().strip()}
+        if not s["url"]:
+            self.models_note.config(text="")
+            return
+        self.models_note.config(text="Asking the server for its models…")
+
+        def ask():  # in a thread: no Tk calls here
+            try:
+                out["models"] = list_models(s)
+            except (OSError, ValueError) as e:
+                out["error"] = str(getattr(e, "reason", "") or e)
+
+        def show():
+            if gen != self.models_gen or not self.winfo_exists():
+                return  # a newer request, or the window is closed
+            if not out:
+                self.after(100, show)
+                return
+            models = out.get("models")
+            self.model_box.config(values=models or [])
+            self.models_note.config(text=(
+                f"{len(models)} models on this server: pick one, or type a name." if models
+                else "The server lists no models: type the name." if models == []
+                else f"Could not list the models ({out['error']}): type the name."))
+
+        threading.Thread(target=ask, daemon=True).start()
+        self.after(100, show)
 
     def _provider_chosen(self):
         url = AI_PROVIDERS[self.provider.get()][0]
