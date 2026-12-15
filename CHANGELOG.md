@@ -8,6 +8,7 @@ What changed in each version. On a release, the version's section becomes the no
 - Projects are saved as `.blurbox` files (JSON inside); the `.json` projects of earlier versions still open, in the window and with `blurbox render`
 - A GPU switch next to Quality, remembered, and `--gpu` on the command line: the video is encoded on the graphics card (NVIDIA, then Intel), many times faster, with a larger file at the same Quality. The CPU encodes when no graphics card can keep the video's bit depth and colour sampling, and the dialog says so
 - AI → Settings…: the provider, model and key, how many frames go to the model at once, and where Find areas starts (what to look for, the frames, the effect). The command line takes its defaults from there too
+- A Numbers switch (N), remembered: off, the frame shows only the areas covering it, without their numbers, and the selected one, so many areas found by AI no longer hide the picture
 - Windows: `blurbox_shortcut.ps1 -FileType` opens `.blurbox` files in blurbox with a double click, and `-StartMenu` puts blurbox in the Start menu
 
 **Fixed**

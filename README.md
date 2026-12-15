@@ -124,6 +124,10 @@ since a shortcut and the file type store absolute paths.
   only seeks.
 - **Show effect** (E) draws every active area's effect on the frame, using
   the same ffmpeg filters as the render.
+- **Numbers** (N) shows each area's number on its outline, and "off" on the
+  areas not covering the frame shown. Off, the frame shows only the areas
+  covering it, without numbers, and the selected one; a click where a
+  hidden area lies is a click on the frame. The switch is remembered.
 - **Projects**: Ctrl+S saves the areas, quality and position in a
   `.blurbox` file, JSON inside (Ctrl+Shift+S under a new name), Ctrl+O opens
   a project; the `.json` projects of blurbox 0.4.1 and older open too. The

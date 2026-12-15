@@ -508,6 +508,34 @@ def test_the_gpu_switch_is_remembered_and_used(app, monkeypatch, tmp_path):
     assert bb.load_settings()["gpu"] is False
 
 
+
+def drawn(app) -> tuple[list[str], int, int]:
+    """The labels on the frame, and how many yellow and red outlines."""
+    items = app.canvas.find_withtag("rect")
+    texts = sorted(app.canvas.itemcget(i, "text") for i in items if app.canvas.type(i) == "text")
+    rects = [app.canvas.itemcget(i, "outline") for i in items if app.canvas.type(i) == "rectangle"]
+    return texts, rects.count("#ffd000"), rects.count("#ff3030")
+
+
+def test_numbers_off_shows_only_the_areas_on_now_without_numbers(app):
+    for x, ranges in [(10, []), (100, [(2.5, 2.9)]), (200, [(2.5, 2.9)])]:
+        app.new_area()
+        app.set_rect(x, 100, 40, 40)
+        app.areas[-1].ranges = ranges  # the last two are off at the start
+    app.select_area(2)
+    app.draw_areas()
+    assert drawn(app) == (["1", "2 off", "3 off"], 2, 1)
+    assert app._area_at(110, 110) == 1
+    app.numbers.set(False)
+    # The selected area stays, off or not: it is the one being edited
+    assert drawn(app) == ([], 1, 1)
+    assert app._area_at(110, 110) is None  # hidden: a click there is a click on the frame
+    assert app._area_at(210, 110) == 2
+    assert bb.load_settings()["numbers"] is False
+    app.numbers.set(True)
+    assert drawn(app) == (["1", "2 off", "3 off"], 2, 1)
+    assert bb.load_settings()["numbers"] is True
+
 # Zoom and pan ---------------------------------------------------------------
 
 def under(app, x, y):

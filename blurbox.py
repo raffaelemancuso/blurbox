@@ -104,6 +104,7 @@ SHORTCUTS = [
     ("Enter", "Add the range (Update range while editing)"),
     ("Esc", "Cancel the range edit"),
     ("E", "Show effect on/off"),
+    ("N", "Numbers on/off: off shows only the areas covering this frame"),
     ("+ / -", "Zoom in / out (also the mouse wheel)"),
     ("0 / 1", "Fit the frame to the window / actual size"),
     ("Ctrl+O", "Open project"),
@@ -816,7 +817,7 @@ def ai_settings_path() -> Path:
     return config_dir() / "ai.json"
 
 
-SETTINGS_DEFAULTS = {"gpu": False}
+SETTINGS_DEFAULTS = {"gpu": False, "numbers": True}
 
 
 def settings_path() -> Path:
@@ -1705,9 +1706,12 @@ class App:
         self.mode = tk.StringVar(value="black")
         self.strength = tk.StringVar(value="20")
         self.crf = tk.StringVar(value="18")
-        self.gpu = tk.BooleanVar(value=load_settings()["gpu"])
-        self.gpu.trace_add("write", lambda *_: save_settings(
-            {**load_settings(), "gpu": self.gpu.get()}))
+        settings = load_settings()
+        self.gpu = tk.BooleanVar(value=settings["gpu"])
+        self.numbers = tk.BooleanVar(value=settings["numbers"])  # and the areas off now
+        for name, var in [("gpu", self.gpu), ("numbers", self.numbers)]:
+            var.trace_add("write", lambda *_, n=name, v=var: save_settings(
+                {**load_settings(), n: v.get()}))
         self.start_text = tk.StringVar()
         self.end_text = tk.StringVar()
         self.show_effect = tk.BooleanVar(value=True)
@@ -1719,6 +1723,7 @@ class App:
         for v in (*self.rect_vars.values(), self.mode, self.strength, self.full):
             v.trace_add("write", lambda *_: self._area_edited())
         self.show_effect.trace_add("write", lambda *_: self.schedule_redraw())
+        self.numbers.trace_add("write", lambda *_: self.draw_areas())
         self.pos.trace_add("write", lambda *_: self.timeline.draw_playhead())
         # While a range is edited, the timeline shows Start/End as they change
         for v in (self.start_text, self.end_text):
@@ -1757,6 +1762,13 @@ class App:
         tb.ToolTip(show, text="On: the frame shows the areas covered (blur, pixelate, black "
                               "box) as the render will. Off: the original frame, with only "
                               "the areas' outlines, to see what is under them")
+        nums = tb.Checkbutton(top, text="Numbers (N)", variable=self.numbers,
+                              bootstyle="round-toggle")
+        nums.pack(side="left", padx=4)
+        tb.ToolTip(nums, text="On: every area's outline with its number, \"off\" on the areas "
+                              "not covering this frame. Off: only the areas covering this frame, "
+                              "without numbers, to see more of the picture; the selected area "
+                              "is always shown")
         tb.Separator(top, orient="vertical").pack(side="left", fill="y", padx=8, pady=4)
         for icon, command, tip in [
                 ("zoom-out", lambda: self.zoom_by(1 / ZOOM_STEP), "Zoom out (-, or the wheel)"),
@@ -1929,7 +1941,8 @@ class App:
                    self._key(e, lambda: self.step(s, True), arrows=True))
         for key, action in [("i", lambda: self.mark(self.start_text)),
                             ("o", lambda: self.mark(self.end_text)),
-                            ("e", lambda: self.show_effect.set(not self.show_effect.get()))]:
+                            ("e", lambda: self.show_effect.set(not self.show_effect.get())),
+                            ("n", lambda: self.numbers.set(not self.numbers.get()))]:
             r.bind(f"<Key-{key}>", lambda e, a=action: self._key(e, a))
             r.bind(f"<Key-{key.upper()}>", lambda e, a=action: self._key(e, a))
         for keys, action in [(("plus", "equal", "KP_Add"), lambda: self.zoom_by(ZOOM_STEP)),
@@ -1963,6 +1976,7 @@ class App:
         menu.add_cascade(label="Area", menu=area)
         view = tb.Menu(menu, tearoff=False)
         view.add_checkbutton(label="Show effect", accelerator="E", variable=self.show_effect)
+        view.add_checkbutton(label="Numbers", accelerator="N", variable=self.numbers)
         view.add_checkbutton(label="Dark theme", variable=self.dark)
         view.add_separator()
         view.add_command(label="Zoom in", accelerator="+", command=lambda: self.zoom_by(ZOOM_STEP))
@@ -2317,9 +2331,18 @@ class App:
         # Keep the centre as clamped, so a pan past an edge leaves nothing to undo
         self.center = ((cw / 2 - self.offx) / s, (ch / 2 - self.offy) / s)
 
+    def _hidden(self, i: int) -> bool:
+        """Whether area `i` is left off the frame: with Numbers off, an area
+        not covering this frame, unless it is the selected one."""
+        if self.numbers.get() or i == self.cur:
+            return False
+        t = self.shown_time if self.shown_time is not None else self.pos.get()
+        return not self.areas[i].active(t, 0.5 / self.info.fps)
+
     def draw_areas(self):
         """Outlines: the selected area red, the others yellow; thin and marked
-        "off" when the area is not active at the current time."""
+        "off" when the area is not active at the current time. With Numbers
+        off, no numbers, and only the areas active now and the selected one."""
         self.canvas.delete("rect")
         if self.frame is None or self.loading:
             return
@@ -2329,7 +2352,7 @@ class App:
         order += [self.cur] if self.cur is not None else []
         for i in order:  # selected area last, on top
             a = self.areas[i]
-            if not a.full and (a.w <= 0 or a.h <= 0):
+            if (not a.full and (a.w <= 0 or a.h <= 0)) or self._hidden(i):
                 continue
             x, y, w, h = (0, 0, self.info.width, self.info.height) if a.full else (a.x, a.y, a.w, a.h)
             c = [self.offx + x * self.scale, self.offy + y * self.scale,
@@ -2340,20 +2363,23 @@ class App:
             on = a.active(t, pad)
             self.canvas.create_rectangle(*c, outline="black", width=4 if on else 3, tags="rect")
             self.canvas.create_rectangle(*c, outline=color, width=2 if on else 1, tags="rect")
-            label = self.canvas.create_text(c[0] + 5, c[1] + 3, anchor="nw",
-                                            text=str(i + 1) if on else f"{i + 1} off",
-                                            fill=color, font=("TkDefaultFont", 11, "bold"),
-                                            tags="rect")
-            box = self.canvas.bbox(label)
-            tag = self.canvas.create_rectangle(box[0] - 3, box[1] - 1, box[2] + 3, box[3] + 1,
-                                               fill="black", outline="", tags="rect")
-            self.canvas.tag_lower(tag, label)
+            if self.numbers.get():
+                self._draw_number(c, f"{i + 1}" if on else f"{i + 1} off", color)
             if i == self.cur and not a.full:  # resize handles: corners and edge midpoints
                 mx, my = (c[0] + c[2]) / 2, (c[1] + c[3]) / 2
                 for hx, hy in [(c[0], c[1]), (mx, c[1]), (c[2], c[1]), (c[2], my),
                                (c[2], c[3]), (mx, c[3]), (c[0], c[3]), (c[0], my)]:
                     self.canvas.create_rectangle(hx - 4, hy - 4, hx + 4, hy + 4, fill="white",
                                                  outline="black", tags="rect")
+
+    def _draw_number(self, c: list[float], text: str, color: str):
+        """An area's number at the top left of its outline, on a black tag."""
+        label = self.canvas.create_text(c[0] + 5, c[1] + 3, anchor="nw", text=text, fill=color,
+                                        font=("TkDefaultFont", 11, "bold"), tags="rect")
+        box = self.canvas.bbox(label)
+        tag = self.canvas.create_rectangle(box[0] - 3, box[1] - 1, box[2] + 3, box[3] + 1,
+                                           fill="black", outline="", tags="rect")
+        self.canvas.tag_lower(tag, label)
 
     # Zoom and pan ---------------------------------------------------------
 
@@ -2538,12 +2564,13 @@ class App:
     def _area_at(self, vx, vy) -> int | None:
         """The area under the point: the selected one first, then the top one.
         Whole-frame areas are left out: they would catch every click."""
-        def inside(a):
-            return (not a.full and a.w > 0 and a.h > 0
+        def inside(i):
+            a = self.areas[i]
+            return (not a.full and a.w > 0 and a.h > 0 and not self._hidden(i)
                     and a.x <= vx <= a.x + a.w and a.y <= vy <= a.y + a.h)
-        if self.cur is not None and inside(self.areas[self.cur]):
+        if self.cur is not None and inside(self.cur):
             return self.cur
-        return next((i for i in reversed(range(len(self.areas))) if inside(self.areas[i])), None)
+        return next((i for i in reversed(range(len(self.areas))) if inside(i)), None)
 
     def _handle_at(self, cx, cy) -> str | None:
         """The resize handle of the selected area under a screen point: which
