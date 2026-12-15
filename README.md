@@ -271,9 +271,11 @@ the model, which can take a minute or two: press it again for the real speed.
 
 The AI settings are kept in `%APPDATA%\blurbox\ai.json` on Windows and
 `~/.config/blurbox/ai.json` on Linux (readable only by you), never in
-project files. So is the API key of
-each provider: choosing a provider brings back its own key, and a key is never
-sent to another provider. With the key field empty, the provider's usual
+project files. So are the API URL, model and API key of each provider:
+choosing a provider brings back the ones last used with it (a provider never
+used gets its own URL, and "Other" an empty one to type, never the URL of the
+provider before), and a key is never sent to another provider. `--provider`
+on the command line does the same. With the key field empty, the provider's usual
 environment variable is used, and only with the provider's own URL:
 `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `OPENROUTER_API_KEY`, `MISTRAL_API_KEY` or `GROQ_API_KEY`.

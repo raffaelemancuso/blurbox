@@ -504,7 +504,8 @@ def test_time_left_reads_as_people_say_it():
 def test_ai_settings_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert bb.load_ai_settings() == {**bb.AI_DEFAULTS, "keys": {}}
+    assert bb.load_ai_settings() == {**bb.AI_DEFAULTS, "keys": {}, "servers": {
+        "Ollama (local)": {"url": "http://localhost:11434/v1", "model": "qwen3-vl:4b-instruct"}}}
     bb.save_ai_settings({**bb.AI_DEFAULTS, "model": "m", "key": "k"})
     assert bb.load_ai_settings()["model"] == "m"
     assert bb.ai_settings_path().is_relative_to(tmp_path)
@@ -547,6 +548,25 @@ def test_ai_settings_keep_each_provider_key_apart(tmp_path, monkeypatch):
     s = bb.load_ai_settings()
     assert s["provider"] == "Mistral" and s["key"] == "sk-m"
     assert s["keys"] == {"OpenAI": "sk-o", "Mistral": "sk-m"}
+
+
+def test_ai_settings_keep_each_provider_url_and_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    other, ollama = "Other (OpenAI-compatible)", "Ollama (local)"
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": other, "url": "http://127.0.0.1:3456/v1",
+                         "model": "claude-haiku-5-5"})
+    bb.save_ai_settings({**bb.load_ai_settings(), "provider": ollama,
+                         "url": "http://localhost:11434/v1", "model": "qwen3-vl:8b-instruct"})
+    s = bb.load_ai_settings()
+    assert s["servers"] == {
+        other: {"url": "http://127.0.0.1:3456/v1", "model": "claude-haiku-5-5"},
+        ollama: {"url": "http://localhost:11434/v1", "model": "qwen3-vl:8b-instruct"}}
+    assert bb.ai_server(s["servers"], other)["url"] == "http://127.0.0.1:3456/v1"
+    # A provider never used: its own URL, never the one of the provider before
+    assert bb.ai_server(s["servers"], "Mistral") == {"url": "https://api.mistral.ai/v1",
+                                                     "model": ""}
+    assert bb.ai_server({}, other) == {"url": "", "model": ""}
 
 
 def test_detect_sends_a_key_variable_only_to_its_provider(fake_api, monkeypatch):

@@ -16,6 +16,7 @@ What changed in each version. On a release, the version's section becomes the no
 - While Find areas or a render runs, the status bar shows the share done and about how long is left. Find areas moves the bar at every frame the model answers, so it also moves with Ollama, which by default answers one request at a time
 - Shift+click or Ctrl+click on the frame adds an area to the selection, or takes it out; Delete deletes every selected area, and a Delete all button deletes them all after asking. Ctrl+Z undoes a deletion as it undoes a merge
 - AI → Settings lists the models the server offers, in the Model box: pick one, or type a name
+- AI → Settings keeps the API URL and model of each provider, as it keeps its key: choosing a provider brings back the ones last used with it, and "Other" no longer keeps the URL of the provider before. `--provider` does the same
 - Merge nearby areas keeps merged areas small, a switch on by default: a group merges only if its rectangle is at most 4 times what its pieces cover at every moment it is on, so faces spread over the frame or over time no longer become one rectangle over much of the picture. Its switches are remembered
 
 ## 0.5.0 (2026-12-15)

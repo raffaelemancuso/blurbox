@@ -102,6 +102,16 @@ def test_cli_provider_switch_takes_its_own_url_and_key(video, asked):
     assert asked[-1][1]["model"] == bb.AI_DEFAULTS["model"]
 
 
+def test_cli_provider_switch_takes_the_url_and_model_last_used_with_it(video, asked):
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "Other (OpenAI-compatible)",
+                         "url": "http://127.0.0.1:3456/v1", "model": "haiku"})
+    bb.save_ai_settings({**bb.load_ai_settings(), "provider": "OpenAI",
+                         "url": "https://api.openai.com/v1", "model": "gpt-x"})
+    assert run("find", video, "--provider", "other") == 0
+    s = asked[-1][1]
+    assert (s["url"], s["model"]) == ("http://127.0.0.1:3456/v1", "haiku")
+
+
 def test_cli_scans_with_the_saved_defaults(video, asked):
     bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates", "step": "2",
                          "effect": "black"})

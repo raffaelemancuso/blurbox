@@ -815,11 +815,33 @@ def test_ai_settings_window_fills_the_url_of_a_provider(app):
     w.provider.set("OpenRouter")
     w._provider_chosen()
     assert w.url.get() == "https://openrouter.ai/api/v1"
-    w.url.set("http://my-server:8000/v1")
     w.provider.set("Other (OpenAI-compatible)")
     w._provider_chosen()
-    assert w.url.get() == "http://my-server:8000/v1"  # left for the user to type
+    assert w.url.get() == ""  # for the user to type: never the provider's before
     w.destroy()
+
+
+def test_ai_settings_window_keeps_each_providers_url_and_model(app):
+    other, ollama = "Other (OpenAI-compatible)", "Ollama (local)"
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": other,
+                         "url": "http://127.0.0.1:3456/v1", "model": "claude-haiku-5-5"})
+    w = bb.AiSettingsWindow(app)
+
+    def choose(name):
+        w.provider.set(name)
+        w._provider_chosen()
+        return w.url.get(), w.model.get()
+
+    assert choose(ollama) == ("http://localhost:11434/v1", "qwen3-vl:4b-instruct")
+    w.model.set("qwen3-vl:8b-instruct")
+    assert choose(other) == ("http://127.0.0.1:3456/v1", "claude-haiku-5-5")
+    assert choose("Mistral") == ("https://api.mistral.ai/v1", "")
+    assert choose(ollama) == ("http://localhost:11434/v1", "qwen3-vl:8b-instruct")
+    w._save()
+    s = bb.load_ai_settings()
+    assert (s["provider"], s["model"]) == (ollama, "qwen3-vl:8b-instruct")
+    assert bb.ai_server(s["servers"], other) == {"url": "http://127.0.0.1:3456/v1",
+                                                 "model": "claude-haiku-5-5"}
 
 
 def test_ai_settings_window_lists_the_models_of_the_server(app, fake_api):

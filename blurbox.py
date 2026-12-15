@@ -1061,15 +1061,27 @@ def save_settings(s: dict):
 
 def load_ai_settings() -> dict:
     """The saved settings: "key" is the saved provider's key, "keys" every
-    provider's, so a key is never sent to another provider."""
+    provider's, so a key is never sent to another provider; "servers" the
+    URL and model last used with each provider."""
     try:
         saved = json.loads(ai_settings_path().read_text(encoding="utf-8"))
         keys = {str(p): str(k) for p, k in dict(saved.get("keys", {})).items()}
+        servers = {str(p): {"url": str(v.get("url", "")), "model": str(v.get("model", ""))}
+                   for p, v in dict(saved.get("servers", {})).items()}
     except (OSError, ValueError, TypeError, AttributeError):
-        saved, keys = {}, {}
+        saved, keys, servers = {}, {}, {}
     s = {k: str(saved.get(k, v)) for k, v in AI_DEFAULTS.items() if k != "key"}
     s = {k: v if ai_value_ok(k, v) else AI_DEFAULTS[k] for k, v in s.items()}
-    return {**s, "key": keys.get(s["provider"], ""), "keys": keys}
+    servers[s["provider"]] = {"url": s["url"], "model": s["model"]}
+    return {**s, "key": keys.get(s["provider"], ""), "keys": keys, "servers": servers}
+
+
+def ai_server(servers: dict, name: str) -> dict:
+    """The URL and model last used with provider `name`, or its own defaults:
+    never those of another provider."""
+    return servers.get(name) or {
+        "url": AI_PROVIDERS[name][0],
+        "model": AI_DEFAULTS["model"] if name == AI_DEFAULTS["provider"] else ""}
 
 
 def save_ai_settings(s: dict):
@@ -1080,6 +1092,8 @@ def save_ai_settings(s: dict):
     keys = {**s.get("keys", {}), s["provider"]: s.get("key", "")}
     data = {k: s.get(k, v) for k, v in AI_DEFAULTS.items() if k != "key"}
     data["keys"] = {p: k for p, k in keys.items() if k}
+    data["servers"] = {**s.get("servers", {}),
+                       s["provider"]: {"url": s.get("url", ""), "model": s.get("model", "")}}
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     os.chmod(path, 0o600)
@@ -2121,7 +2135,8 @@ class AiSettingsWindow(ScanChoices):
         self.model = tk.StringVar(value=s["model"])
         self.key = tk.StringVar(value=s["key"])
         self.keys = dict(s["keys"])  # by provider: the field shows one at a time
-        self.key_of = s["provider"]  # whose key the field shows
+        self.servers = dict(s["servers"])  # URL and model by provider, the same way
+        self.key_of = s["provider"]  # whose URL, model and key the fields show
         self.workers = tk.StringVar(value=s["workers"])
 
         body = tb.Frame(self, padding=14)
@@ -2218,13 +2233,14 @@ class AiSettingsWindow(ScanChoices):
         self.after(100, show)
 
     def _provider_chosen(self):
-        url = AI_PROVIDERS[self.provider.get()][0]
-        if url:  # "Other" keeps whatever URL is typed
-            self.url.set(url)
-        if self.provider.get() == "Ollama (local)":
-            self.model.set(AI_DEFAULTS["model"])
+        """Keep the fields for the provider left, and bring back the new one's."""
+        self.servers[self.key_of] = {"url": self.url.get().strip(),
+                                     "model": self.model.get().strip()}
         self.keys[self.key_of] = self.key.get().strip()
         self.key_of = self.provider.get()
+        server = ai_server(self.servers, self.key_of)
+        self.url.set(server["url"])
+        self.model.set(server["model"])
         self.key.set(self.keys.get(self.key_of, ""))
 
     def _show_where(self):
@@ -2237,7 +2253,7 @@ class AiSettingsWindow(ScanChoices):
         """The settings as filled in. Raises ValueError saying what is wrong."""
         s = {"provider": self.provider.get(), "url": self.url.get().strip(),
              "model": self.model.get().strip(), "key": self.key.get().strip(),
-             "keys": self.keys, "workers": self.workers.get().strip()}
+             "keys": self.keys, "servers": self.servers, "workers": self.workers.get().strip()}
         s.update(self._scan_values())
         if not (s["url"] and s["model"]):
             raise ValueError("Fill in the API URL and the model.")
@@ -3966,12 +3982,12 @@ def _progress(what: str):
 
 def _cli_settings(parser: argparse.ArgumentParser, a: argparse.Namespace) -> dict:
     """The saved AI settings, changed by the options. Another provider than
-    the saved one brings its own URL and key, never the saved provider's."""
+    the saved one brings the URL, model and key last used with it, or its
+    own defaults: never the saved provider's."""
     s = load_ai_settings()
     name = CLI_PROVIDERS.get(a.provider)
     if name and name != s["provider"]:
-        s.update(provider=name, url=AI_PROVIDERS[name][0], key=s["keys"].get(name, ""),
-                 model=AI_DEFAULTS["model"] if name == AI_DEFAULTS["provider"] else "")
+        s.update(provider=name, key=s["keys"].get(name, ""), **ai_server(s["servers"], name))
     if a.url and a.url.rstrip("/") != s["url"].rstrip("/") and s["key"] and not a.key:
         s["key"] = ""
         _say("The saved API key goes only to the URL it was saved with: "
