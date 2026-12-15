@@ -336,6 +336,47 @@ def test_merge_splits_a_track_that_sweeps_the_frame():
     assert len(areas) > 1 and all(w < 240 for (_, _, w, _), _ in areas)
 
 
+def covered(areas, box, t) -> bool:
+    """Whether one of the areas on at time t holds the whole box."""
+    x, y, w, h = box
+    return any(s <= t <= e and ax <= x and ay <= y and x + w <= ax + aw and y + h <= ay + ah
+               for (ax, ay, aw, ah), (s, e) in areas)
+
+
+def test_merge_follows_a_face_that_runs():
+    def at(t):  # 60 px a step for a 40 px face: no overlap from one sample to the next
+        return (round(100 + 60 * t), 100, 40, 40)
+    run = [(float(t), [at(t)]) for t in range(4)]
+    areas = bb.merge_detections(run, 1.0, 10.0, 640, 360)
+    assert len(areas) < 4
+    # Covered between the samples too, where one piece hands over to the next included
+    assert all(covered(areas, at(i / 4), i / 4) for i in range(13))
+    apart = bb.merge_detections(run, 1.0, 10.0, 640, 360, follow=False)
+    assert len(apart) == 4 and not covered(apart, at(0.5), 0.5)
+
+
+def test_merge_pairs_the_nearest_boxes_first():
+    # Face 1 steps left; face 2, just right of it, stands still and keeps its own box
+    one, two = (100, 100, 40, 40), (140, 100, 40, 40)
+    areas = bb.merge_detections([(0.0, [one, two]), (1.0, [(55, 100, 40, 40), two])],
+                                1.0, 10.0, 640, 360)
+    assert sorted(r for _, r in areas) == [(0.0, 1.5), (0.0, 1.5)]
+
+
+def test_merge_follows_only_a_box_of_about_the_same_size():
+    face, crowd = (100, 100, 40, 40), (100, 100, 100, 100)  # same corner, 2.5 times larger
+    areas = bb.merge_detections([(0.0, [face]), (1.0, [crowd])], 1.0, 10.0, 640, 360)
+    assert len(areas) == 2
+
+
+def test_merge_follows_farther_after_a_missed_sample():
+    def at(t):
+        return (round(100 + 60 * t), 100, 40, 40)
+    areas = bb.merge_detections([(0.0, [at(0)]), (1.0, []), (2.0, [at(2)])],
+                                1.0, 10.0, 640, 360)
+    assert len(areas) == 1
+
+
 def test_the_models_of_a_server_are_listed(fake_api):
     fake_api.models = ["zeta-vl", "alpha-vl", "zeta-vl"]
     s = {**bb.AI_DEFAULTS, "provider": "Other (OpenAI-compatible)",
@@ -374,6 +415,7 @@ def test_ai_settings_hold_the_defaults_of_a_scan(tmp_path, monkeypatch):
     s = bb.load_ai_settings()
     assert ([s[k] for k in ("look_for", "prompt", "frames", "step", "effect", "workers")]
             == ["Faces", "", "video", "0.5", "blur", "4"])
+    assert s["follow"] == "on"
     bb.save_ai_settings({**s, "look_for": "Number plates", "frames": "frame", "step": "2.5",
                          "effect": "black", "workers": "2"})
     s = bb.load_ai_settings()
@@ -390,9 +432,9 @@ def test_ai_settings_out_of_range_fall_back_to_the_defaults(tmp_path, monkeypatc
     for workers in ("0", "x", "17"):
         bb.ai_settings_path().write_text(json.dumps({
             "look_for": "Cats", "frames": "some", "step": "-1", "effect": "glow",
-            "workers": workers}), encoding="utf-8")
+            "workers": workers, "follow": "yes"}), encoding="utf-8")
         s = bb.load_ai_settings()
-        for k in ("look_for", "frames", "step", "effect", "workers"):
+        for k in ("look_for", "frames", "step", "effect", "workers", "follow"):
             assert s[k] == bb.AI_DEFAULTS[k]
 
 
@@ -514,6 +556,22 @@ def test_scan_video_without_tk(media, monkeypatch):
     one = bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [1.0], None,
                         threading.Event(), done.append)
     assert one[0][1] is None
+
+
+@pytest.mark.media
+def test_scan_video_follows_moving_objects_as_the_settings_say(media, monkeypatch):
+    import threading
+    info = bb.probe(media["mp4"])
+    times = [0.0, 1.0, 2.0]
+    monkeypatch.setattr(bb, "detect", lambda img, p, s: [(10 + 60 * len(seen), 10, 40, 40)]
+                        if not seen.append(1) else [])
+    found = {}
+    for follow in ("on", "off"):
+        seen = []
+        found[follow] = bb.scan_video(media["mp4"], info, "faces",
+                                      {**bb.AI_DEFAULTS, "workers": "1", "follow": follow},
+                                      times, 1.0, threading.Event(), lambda pct: None)
+    assert (len(found["on"]), len(found["off"])) == (1, 3)
 
 
 def test_run_ffmpeg_ends_at_100_only_when_the_render_succeeds():

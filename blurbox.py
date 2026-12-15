@@ -859,6 +859,11 @@ def read_project(path: Path) -> tuple[dict, list[Area], list[Path]]:
 
 Rect = tuple[int, int, int, int]  # x, y, w, h in video pixels
 LINK_IOU = 0.3  # a box this close to a track's last box continues the track
+# Following moving objects instead: a box whose center is within LINK_DIST
+# box sizes of a track's last box, per step since it, and whose width and
+# height are within LINK_SIZE times that box's, continues the track
+LINK_DIST = 2
+LINK_SIZE = 2
 MAX_GROWTH = 4  # split a track whose union passes this many times its mean box area
 MARGIN = 0.1  # grow each area by this share of its size on every side
 AI_IMAGE_PX = 1024  # longest side of the frame sent to the model
@@ -901,7 +906,7 @@ AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
                "model": "qwen3-vl:4b-instruct", "key": "",
                # Where Find areas starts; prompt "" stands for look_for's preset
                "look_for": "Faces", "prompt": "", "frames": "video", "step": "0.5",
-               "effect": "blur", "workers": str(AI_WORKERS)}
+               "effect": "blur", "workers": str(AI_WORKERS), "follow": "on"}
 
 
 def ai_prompt(s: dict) -> str:
@@ -914,7 +919,8 @@ def ai_value_ok(k: str, v: str) -> bool:
     try:
         return {"look_for": lambda: v in AI_PRESETS, "frames": lambda: v in ("video", "frame"),
                 "effect": lambda: v in MODES, "step": lambda: 0 < float(v) < math.inf,
-                "workers": lambda: 1 <= int(v) <= AI_MAX_WORKERS}.get(k, lambda: True)()
+                "workers": lambda: 1 <= int(v) <= AI_MAX_WORKERS,
+                "follow": lambda: v in ("on", "off")}.get(k, lambda: True)()
     except ValueError:
         return False
 
@@ -1113,33 +1119,63 @@ def _iou(a: Rect, b: Rect) -> float:
     return inter / (a[2] * a[3] + b[2] * b[3] - inter)
 
 
+def _apart(last: Rect, b: Rect, gaps: int, follow: bool) -> float:
+    """How far box `b` is from `last`, a track's last box `gaps` steps ago,
+    as a score to minimise: inf when `b` cannot continue the track. With
+    `follow`, the distance of the centers in box sizes; without, the overlap
+    (negated)."""
+    if not follow:
+        iou = _iou(last, b)
+        return -iou if iou >= LINK_IOU else math.inf
+    lw, lh, bw, bh = (max(v, 1) for v in (last[2], last[3], b[2], b[3]))
+    if max(bw / lw, lw / bw, bh / lh, lh / bh) > LINK_SIZE:
+        return math.inf
+    d = math.hypot(b[0] + bw / 2 - last[0] - lw / 2, b[1] + bh / 2 - last[1] - lh / 2)
+    return d / max(lw, lh) if d <= LINK_DIST * gaps * max(lw, lh) else math.inf
+
+
 def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, duration: float,
-                     width: int, height: int) -> list[tuple[Rect, tuple[float, float]]]:
+                     width: int, height: int,
+                     follow: bool = True) -> list[tuple[Rect, tuple[float, float]]]:
     """Turn the boxes found at each sample time into fixed areas: a box joins
-    the track whose last box it overlaps most, a track survives one sample
-    without its object (models miss things now and then) and ends at the
-    second in a row, and one that moves too far for a single rectangle is
-    split. Each area covers its track's boxes plus a margin,
-    from half a step before its first sample to half a step after its last."""
+    the track whose last box it is nearest to, the nearest pairs first (with
+    `follow`: within a couple of box sizes, so a face that runs stays one
+    track; without: overlapping it), a track survives one sample without its object
+    (models miss things now and then) and ends at the second in a row, and
+    one that moves too far for a single rectangle is split; with `follow`
+    the next piece starts at the last box of the one before, so the object
+    is covered on its way between them. Each area covers its track's boxes
+    plus a margin, from half a step before its first sample to half a step
+    after its last."""
     done, open_ = [], []  # tracks: {"boxes": [...], "first": t, "last": t, "missed": n}
     for t, boxes in sorted(samples):
-        unused, still_open = list(boxes), []
-        for tr in open_:
-            best = max(unused, key=lambda b: _iou(tr["boxes"][-1], b), default=None)
-            if best is None or _iou(tr["boxes"][-1], best) < LINK_IOU:
+        # Every track and box that can go together, the nearest pairs first
+        pairs = sorted((d, i, j) for i, tr in enumerate(open_) for j, b in enumerate(boxes)
+                       if (d := _apart(tr["boxes"][-1], b, tr.get("missed", 0) + 1, follow))
+                       < math.inf)
+        match = {}  # track -> box
+        for _, i, j in pairs:
+            if i not in match and j not in match.values():
+                match[i] = j
+        still_open = []
+        for i, tr in enumerate(open_):
+            if i not in match:
                 tr["missed"] = tr.get("missed", 0) + 1
                 (done if tr["missed"] > 1 else still_open).append(tr)
                 continue
-            unused.remove(best)
+            best = boxes[match[i]]
             grown = tr["boxes"] + [best]
             _, _, uw, uh = _union(grown)
             if uw * uh > MAX_GROWTH * sum(b[2] * b[3] for b in grown) / len(grown):
                 done.append(tr)
-                still_open.append({"boxes": [best], "first": t, "last": t})
+                still_open.append({"boxes": [tr["boxes"][-1], best], "first": tr["last"],
+                                   "last": t} if follow else
+                                  {"boxes": [best], "first": t, "last": t})
             else:
                 tr["boxes"], tr["last"], tr["missed"] = grown, t, 0
                 still_open.append(tr)
-        open_ = still_open + [{"boxes": [b], "first": t, "last": t} for b in unused]
+        open_ = still_open + [{"boxes": [b], "first": t, "last": t}
+                              for j, b in enumerate(boxes) if j not in match.values()]
     areas = []
     for tr in done + open_:
         x, y, w, h = _union(tr["boxes"])
@@ -1178,7 +1214,8 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
                 progress(min(100.0, (i + workers) / len(times) * 100))
     finally:
         reader.close()
-    areas = merge_detections(samples, step or 1.0, info.duration, info.width, info.height)
+    areas = merge_detections(samples, step or 1.0, info.duration, info.width, info.height,
+                             follow=s.get("follow", AI_DEFAULTS["follow"]) == "on")
     return [(rect, None if step is None else rng) for rect, rng in areas]
 
 
@@ -1695,6 +1732,7 @@ class ScanChoices(tk.Toplevel):
         self.preset = tk.StringVar(value=s["look_for"])
         self.whole = tk.BooleanVar(value=s["frames"] == "video")
         self.step = tk.StringVar(value=s["step"])
+        self.follow = tk.BooleanVar(value=s["follow"] == "on")
         self.mode = tk.StringVar(value=MODES[s["effect"]])
         box = tb.Combobox(body, textvariable=self.preset, values=list(AI_PRESETS),
                           state="readonly")
@@ -1711,6 +1749,13 @@ class ScanChoices(tk.Toplevel):
         tb.Entry(scope, textvariable=self.step, width=5).pack(side="left")
         tb.Label(scope, text="s").pack(side="left", padx=(4, 0))
         row("Frames", scope)
+        follow = tb.Checkbutton(body, text="Follow moving objects", variable=self.follow)
+        row(None, follow, sticky="w")
+        tb.ToolTip(follow, text="On: a box found within about two box sizes of where an "
+                                "object was one frame before continues its area, and an "
+                                "area that would grow too large hands over to the next on "
+                                "the way, so a face that runs stays covered between the "
+                                "frames asked about. Off: only boxes that overlap")
         row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
                                   state="readonly", width=14), sticky="w")
 
@@ -1731,7 +1776,8 @@ class ScanChoices(tk.Toplevel):
         return {"look_for": self.preset.get(),
                 "prompt": "" if prompt == AI_PRESETS[self.preset.get()] else prompt,
                 "frames": "video" if self.whole.get() else "frame", "step": step,
-                "effect": next(k for k, v in MODES.items() if v == self.mode.get())}
+                "effect": next(k for k, v in MODES.items() if v == self.mode.get()),
+                "follow": "on" if self.follow.get() else "off"}
 
 
 class AiSettingsWindow(ScanChoices):
@@ -1920,7 +1966,8 @@ class AiWindow(ScanChoices):
             return
         step = float(choice["step"]) if choice["frames"] == "video" else None
         self.destroy()
-        self.app.start_scan(ai_prompt({**s, **choice}), s, step, choice["effect"])
+        self.app.start_scan(ai_prompt({**s, **choice}), {**s, **choice}, step,
+                            choice["effect"])
 
 class App:
     def __init__(self, root: tk.Tk, path: str | None = None):

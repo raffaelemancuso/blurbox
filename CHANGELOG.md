@@ -6,6 +6,7 @@ What changed in each version. On a release, the version's section becomes the no
 
 **New**
 - A button and the Home key go back to the start of the video
+- Find areas follows moving objects, a switch on by default in AI → Settings and in Find areas: a box within about two box sizes of where an object was continues its area, so a face that runs no longer leaves a trail of one-frame areas with gaps between them, and an area that would grow too large hands over to the next on the way. On a football video, 225 areas became 166, and areas one frame long went from 189 to 62
 - Find areas asks about one frame every 0.5 s by default, instead of every 1 s, so a face that moves fast is less likely to slip out of its area; it takes twice as long. A step saved in AI → Settings keeps its value
 - An Outlines switch (L), remembered: off, the frame shows the effect without the yellow outlines around the areas; the selected area keeps its red outline
 - While Find areas or a render runs, the status bar shows the share done and about how long is left

@@ -696,10 +696,11 @@ def test_scan_error_and_cancel_add_nothing(app, dialogs, monkeypatch):
 
 def test_find_areas_starts_from_the_ai_settings(app):
     bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates",
-                         "frames": "frame", "step": "2", "effect": "pixelate"})
+                         "frames": "frame", "step": "2", "effect": "pixelate", "follow": "off"})
     w = bb.AiWindow(app)
     assert w.preset.get() == "Number plates" and "plate" in w.prompt.get("1.0", "end").lower()
     assert (w.whole.get(), w.step.get(), w.mode.get()) == (False, "2", bb.MODES["pixelate"])
+    assert w.follow.get() is False
     w.preset.set("Faces")
     w._preset_chosen()
     assert "face" in w.prompt.get("1.0", "end").lower()
@@ -716,10 +717,12 @@ def test_find_areas_asks_the_saved_model_and_changes_no_setting(app, monkeypatch
     w.preset.set("Number plates")
     w._preset_chosen()
     w.mode.set(bb.MODES["black"])
+    w.follow.set(False)
     w._find()
     prompt, s, step, mode = seen[0]
     assert "plate" in prompt.lower()
     assert (s["model"], s["key"], step, mode) == ("gpt-x", "sk-o", 0.5, "black")
+    assert s["follow"] == "off"  # for this scan only
     assert bb.ai_settings_path().read_bytes() == before
 
 
@@ -732,10 +735,13 @@ def test_ai_settings_window_saves_the_defaults(app, dialogs):
     w.step.set("3")
     w.mode.set(bb.MODES["black"])
     w.workers.set("2")
+    w.follow.set(False)
     w._save()
     s = bb.load_ai_settings()
-    assert ([s[k] for k in ("model", "look_for", "prompt", "frames", "step", "effect", "workers")]
-            == ["qwen3-vl:8b-instruct", "Screens and documents", "", "frame", "3", "black", "2"])
+    assert ([s[k] for k in ("model", "look_for", "prompt", "frames", "step", "effect", "workers",
+                            "follow")]
+            == ["qwen3-vl:8b-instruct", "Screens and documents", "", "frame", "3", "black", "2",
+                "off"])
     assert not w.winfo_exists() and dialogs["errors"] == []
 
 

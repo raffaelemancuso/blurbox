@@ -189,6 +189,12 @@ what to hide, and adds an area for each thing it finds:
   it is last seen; a single frame where the model misses it does not split
   the area. One that moves a lot is split into several areas. With
   the frame on screen only, the areas are on all the time.
+- **Follow moving objects** (on by default): a box found within about two
+  box sizes of where an object was in the frame before, and of about its
+  size, continues that object's area, so a player who runs stays one area
+  instead of a new one every frame. When the area would grow too large,
+  the next one starts where it ends, so the object stays covered on its way
+  between the frames asked about. Off, only boxes that overlap join.
 - **Effect**: blur by default, and each area can be changed afterwards.
 
 The window starts from the defaults set in **AI → Settings…**, which also
@@ -199,7 +205,8 @@ for that scan only.
 The areas are a first draft. Check them with Show effect, then move,
 resize or delete them as usual. A small model can miss an object or draw a
 loose box. Something that moves fast between two sampled frames can slip
-out of its area, so use a shorter step for fast movement.
+out of its area, so use a shorter step, or Follow moving objects, for fast
+movement.
 
 ### Models and privacy
 
