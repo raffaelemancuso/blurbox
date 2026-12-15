@@ -611,3 +611,44 @@ def test_a_local_request_waits_for_those_queued_before_it(monkeypatch, url, loca
         bb.detect(Image.new("RGB", (64, 64)), "faces",
                   {**bb.AI_DEFAULTS, "url": url, "workers": "3"})
     assert seen == [120 * 3 if local else 120]
+
+
+# Merging areas --------------------------------------------------------------
+
+def test_merge_areas_covers_them_all_during_all_their_ranges():
+    a = Area(10, 10, 20, 20, "pixelate", 8, [(3.0, 4.0), (0.0, 1.0)])
+    b = Area(25, 5, 30, 10, "blur", 3, [(1.0, 2.0)])
+    m = bb.merge_areas([a, b])
+    assert (m.x, m.y, m.w, m.h, m.mode, m.strength, m.full) == (10, 5, 45, 25, "pixelate", 8, False)
+    assert m.ranges == [(0.0, 2.0), (3.0, 4.0)]  # ranges that touch become one
+    assert bb.merge_areas([a, Area(0, 0, 5, 5)]).ranges == []  # one always on: always on
+    assert bb.merge_areas([a, Area(0, 0, 5, 5, full=True, ranges=[(5.0, 6.0)])]).full
+
+
+def test_nearby_groups_join_areas_within_the_distance():
+    areas = [Area(0, 0, 10, 10), Area(15, 0, 10, 10),  # 5 px apart
+             Area(100, 100, 10, 10),  # far from all
+             Area(35, 0, 10, 10),  # 10 px from the second
+             Area(0, 0, 50, 50, full=True),  # whole frame: left out
+             Area(5, 5, 0, 0)]  # not drawn yet: left out
+    assert bb.nearby_groups(areas, 5) == [[0, 1]]
+    assert bb.nearby_groups(areas, 10) == [[0, 1, 3]]
+    assert bb.nearby_groups(areas, 4) == []
+    assert bb.nearby_groups([Area(0, 0, 10, 10), Area(5, 5, 10, 10)], 0) == [[0, 1]]  # overlap
+
+
+def test_nearby_groups_grow_with_the_rectangle_around_them():
+    """The third area is far from each of the first two, but near the
+    rectangle that covers both once they are merged."""
+    a, b, c = Area(100, 100, 10, 10), Area(125, 125, 10, 10), Area(80, 140, 5, 5)
+    assert bb.nearby_groups([a, c], 20) == [] and bb.nearby_groups([b, c], 20) == []
+    assert bb.nearby_groups([a, b, c], 20) == [[0, 1, 2]]
+
+
+def test_nearby_groups_are_quick_with_hundreds_of_areas():
+    import time
+    areas = [Area((i % 20) * 50, (i // 20) * 50, 30, 30) for i in range(400)]
+    start = time.monotonic()
+    assert bb.nearby_groups(areas, 10) == []  # 20 px apart
+    assert bb.nearby_groups(areas, 20) == [list(range(400))]
+    assert time.monotonic() - start < 2

@@ -790,3 +790,54 @@ def test_a_render_that_cannot_start_ends_with_the_error(app, dialogs, monkeypatc
         pump(app)
     assert not app.working and str(app.render_btn.cget("state")) == "normal"
     assert any("too long" in e for e in dialogs["errors"])
+
+
+# Merging areas --------------------------------------------------------------
+
+def add_areas(app, xs):
+    for x in xs:
+        app.new_area()
+        app.set_rect(x, 10, 10, 10)
+
+
+def test_merge_nearby_areas_shows_the_count_and_undoes(app, dialogs):
+    add_areas(app, [10, 25, 200])
+    w = bb.MergeWindow(app)
+    w.dist.set("20")
+    assert "3 areas become 2" in w.count.cget("text")
+    w.dist.set("2")
+    assert "Nothing to merge" in w.count.cget("text")
+    w.dist.set("20")
+    w._merge()
+    assert not w.winfo_exists()
+    assert [(a.x, a.w) for a in app.areas] == [(10, 25), (200, 10)]
+    assert app.area_list.size() == 2 and "Ctrl+Z" in app.status.get()
+    app.undo_last()
+    assert [a.x for a in app.areas] == [10, 25, 200] and app.area_list.size() == 3
+    app.undo_last()
+    assert len(app.areas) == 3 and "Nothing to undo" in app.status.get()
+
+
+def test_undo_leaves_the_areas_alone_once_they_changed(app, dialogs):
+    add_areas(app, [10, 25])
+    app._merge([[0, 1]], "merge")
+    app.set_rect(50, 50, 10, 10)  # an edit after the merge
+    app.undo_last()
+    assert [(a.x, a.y) for a in app.areas] == [(50, 50)] and "changed" in app.status.get()
+
+
+def test_merge_selected_areas(app, dialogs):
+    add_areas(app, [10, 100, 200])
+    app.area_list.selection_clear(0, "end")
+    for i in (0, 2):  # Ctrl+click on two areas
+        app.area_list.selection_set(i)
+        app._area_selected(None)
+    assert app.area_list.curselection() == (0, 2) and app.cur in (0, 2)
+    assert app.area_list.cget("selectmode") == "extended"  # what lets Ctrl/Shift+click add
+    app.merge_selected()
+    assert [(a.x, a.w) for a in app.areas] == [(10, 200), (100, 10)] and app.cur == 0
+    app.area_list.selection_clear(0, "end")
+    app.area_list.selection_set(1)
+    app._area_selected(None)
+    app.merge_selected()
+    assert len(app.areas) == 2 and "two or more" in app.status.get()

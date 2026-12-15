@@ -103,6 +103,15 @@ since a shortcut and the file type store absolute paths.
   mouse cursor shows which of these a drag will do. Each area has its own
   effect, strength and time ranges; with no ranges it is on all the time
   (listed as "always").
+- **Merging**: Area → Merge nearby areas… merges every group of areas whose
+  rectangles overlap or come within a distance (20 px by default), and
+  shows how many areas remain before it does. Area → Merge selected merges
+  the areas selected in the list (Ctrl+click, Shift+click). A merged area
+  covers the rectangle around its pieces, during all their time ranges,
+  with the first one's effect. The rule looks at space only: areas on at
+  different times merge too, so a merged area can cover much more of the
+  frame than its pieces did, for longer. Ctrl+Z undoes the last merge, as
+  long as the areas have not changed since.
 - **Whole frame**: tick it to make the selected area cover the entire
   picture (e.g. blur everything from 0:12 to 0:15); untick it to get its
   rectangle back.

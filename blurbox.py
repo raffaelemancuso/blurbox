@@ -104,6 +104,7 @@ SHORTCUTS = [
     ("Enter", "Add the range (Update range while editing)"),
     ("Esc", "Cancel the range edit"),
     ("E", "Show effect on/off"),
+    ("Ctrl+Z", "Undo the last merge of areas"),
     ("N", "Numbers on/off: off shows only the areas covering this frame"),
     ("+ / -", "Zoom in / out (also the mouse wheel)"),
     ("0 / 1", "Fit the frame to the window / actual size"),
@@ -272,6 +273,56 @@ class Area:
         else:
             size = f"{self.w}×{self.h} at {self.x},{self.y}" if self.w and self.h else "not drawn yet"
         return f"{i + 1}.  {eff},  {size},  {when}"
+
+
+def merge_areas(areas: list[Area]) -> Area:
+    """One area for all of `areas`: the rectangle around them, on during
+    all their time ranges (ranges that touch become one; always on if one
+    of them is), with the first one's effect."""
+    x0, y0 = min(a.x for a in areas), min(a.y for a in areas)
+    x1, y1 = max(a.x + a.w for a in areas), max(a.y + a.h for a in areas)
+    ranges = []
+    if all(a.ranges for a in areas):
+        for s, e in sorted(r for a in areas for r in a.ranges):
+            if ranges and s <= ranges[-1][1]:
+                ranges[-1] = (ranges[-1][0], max(ranges[-1][1], e))
+            else:
+                ranges.append((s, e))
+    first = areas[0]
+    return Area(x0, y0, x1 - x0, y1 - y0, first.mode, first.strength, ranges,
+                any(a.full for a in areas))
+
+
+def nearby_groups(areas: list[Area], dist: int) -> list[list[int]]:
+    """The indices of the areas to merge, in groups of two or more: areas
+    whose rectangles overlap or come within `dist` px of each other, and
+    those near the rectangle around a group. Whole-frame and undrawn areas
+    are left out. Space only: areas far apart in time merge too."""
+    groups = [[i] for i, a in enumerate(areas) if not a.full and a.w > 0 and a.h > 0]
+    boxes = [(areas[g[0]].x, areas[g[0]].y, areas[g[0]].x + areas[g[0]].w,
+              areas[g[0]].y + areas[g[0]].h) for g in groups]
+
+    def near(a, b):
+        return (max(a[0], b[0]) - min(a[2], b[2]) <= dist
+                and max(a[1], b[1]) - min(a[3], b[3]) <= dist)
+
+    grown = True
+    while grown:  # a merged rectangle may reach groups already passed
+        grown = False
+        i = 0
+        while i < len(groups):
+            j = i + 1
+            while j < len(groups):
+                if near(boxes[i], boxes[j]):
+                    b = boxes.pop(j)
+                    boxes[i] = (min(boxes[i][0], b[0]), min(boxes[i][1], b[1]),
+                                max(boxes[i][2], b[2]), max(boxes[i][3], b[3]))
+                    groups[i] += groups.pop(j)
+                    grown, j = True, i + 1
+                else:
+                    j += 1
+            i += 1
+    return sorted(sorted(g) for g in groups if len(g) > 1)
 
 
 def fmt_time(t: float) -> str:
@@ -1453,6 +1504,66 @@ class FfmpegWindow(tk.Toplevel):
         self.note.config(text="Copied.")
 
 
+class MergeWindow(tk.Toplevel):
+    """Area > Merge nearby areas: the distance, and what it would merge."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Merge nearby areas")
+        self.transient(app.root)
+        self.dist = tk.StringVar(value="20")
+        body = tb.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        line = tb.Frame(body)
+        line.pack(anchor="w")
+        tb.Label(line, text="Merge areas that overlap or are within").pack(side="left")
+        tb.Spinbox(line, from_=0, to=500, width=5, textvariable=self.dist).pack(side="left",
+                                                                             padx=6)
+        tb.Label(line, text="px of each other").pack(side="left")
+        self.count = tb.Label(body, bootstyle="secondary", wraplength=380, justify="left")
+        self.count.pack(anchor="w", pady=(10, 0))
+        tb.Label(body, wraplength=380, justify="left", bootstyle="secondary",
+                 text="A merged area covers the rectangle around its pieces, during all their "
+                      "time ranges, with the first one's effect. Ctrl+Z undoes the merge."
+                 ).pack(anchor="w", pady=(6, 0))
+        buttons = tb.Frame(body)
+        buttons.pack(anchor="e", pady=(12, 0))
+        tb.Button(buttons, text="Cancel", bootstyle="secondary",
+                  command=self.destroy).pack(side="right")
+        self.ok = tb.Button(buttons, text="Merge", bootstyle="primary", command=self._merge)
+        self.ok.pack(side="right", padx=(0, 6))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.dist.trace_add("write", lambda *_: self._count())
+        self._count()
+
+    def _groups(self) -> list[list[int]] | None:
+        try:
+            dist = int(self.dist.get())
+        except ValueError:
+            return None
+        return nearby_groups(self.app.areas, dist) if dist >= 0 else None
+
+    def _count(self):
+        groups = self._groups()
+        n = len(self.app.areas)
+        if groups is None:
+            text = "The distance must be a whole number of pixels, 0 or more."
+        elif not groups:
+            text = "Nothing to merge at this distance."
+        else:
+            after = n - sum(len(g) - 1 for g in groups)
+            text = f"{n} areas become {after}."
+        self.count.config(text=text)
+        self.ok.config(state="normal" if groups else "disabled")
+
+    def _merge(self):
+        groups = self._groups()
+        if groups:
+            self.destroy()
+            self.app._merge(groups, "merge of nearby areas")
+
+
 def grid_rows(body: tk.Widget):
     """A function that puts a label and a widget on the next row of `body`;
     a label of None leaves the label column empty."""
@@ -1715,6 +1826,7 @@ class App:
         self.start_text = tk.StringVar()
         self.end_text = tk.StringVar()
         self.show_effect = tk.BooleanVar(value=True)
+        self.undo = None  # (what, areas before, areas after) of the last merge
         self.full = tk.BooleanVar(value=False)  # selected area covers the whole frame
         self.status = tk.StringVar(value="Open a video to start.")
 
@@ -1858,7 +1970,8 @@ class App:
         sec = self._section(side, "Areas")
         lf = tb.Frame(sec)
         lf.pack(fill="x")
-        self.area_list = tb.Listbox(lf, height=6, exportselection=False, activestyle="none")
+        self.area_list = tb.Listbox(lf, height=6, exportselection=False, activestyle="none",
+                                    selectmode="extended")  # Ctrl/Shift+click, to merge
         bar = tb.Scrollbar(lf, orient="vertical", command=self.area_list.yview)
         self.area_list.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -1935,6 +2048,7 @@ class App:
         r.bind("<Control-s>", lambda e: self.save_project())
         r.bind("<Control-S>", lambda e: self.save_project(ask=True))
         r.bind("<Control-o>", lambda e: self.open_project())
+        r.bind("<Control-z>", lambda e: self._key(e, self.undo_last))
         for key, step in [("Left", -1), ("Right", 1)]:
             r.bind(f"<{key}>", lambda e, s=step: self._key(e, lambda: self.step(s), arrows=True))
             r.bind(f"<Shift-{key}>", lambda e, s=step:
@@ -1973,6 +2087,10 @@ class App:
         area.add_command(label="New area", command=self.new_area)
         area.add_command(label="Duplicate", command=self.duplicate_area)
         area.add_command(label="Delete", command=self.delete_area)
+        area.add_separator()
+        area.add_command(label="Merge nearby areas…", command=lambda: self.info and MergeWindow(self))
+        area.add_command(label="Merge selected", command=self.merge_selected)
+        area.add_command(label="Undo merge", accelerator="Ctrl+Z", command=self.undo_last)
         menu.add_cascade(label="Area", menu=area)
         view = tb.Menu(menu, tearoff=False)
         view.add_checkbutton(label="Show effect", accelerator="E", variable=self.show_effect)
@@ -2511,8 +2629,58 @@ class App:
 
     def _area_selected(self, _):
         sel = self.area_list.curselection()
-        if sel and sel[0] != self.cur:
+        if len(sel) == 1 and sel[0] != self.cur:
             self.select_area(sel[0])
+        elif len(sel) > 1 and self.cur not in sel:
+            # Several selected, to merge: the first is the one edited, and the
+            # list keeps the selection (select_area would reset it)
+            self.cancel_edit()
+            self.cur = sel[0]
+            self._sync_widgets()
+            self.schedule_redraw()
+
+    def merge_selected(self):
+        sel = list(self.area_list.curselection())
+        if len(sel) < 2:
+            self.status.set("Select two or more areas in the list to merge them "
+                            "(Ctrl+click or Shift+click).")
+        else:
+            self._merge([sel], "merge of the selected areas")
+
+    def _merge(self, groups: list[list[int]], what: str):
+        """Merge each group of area indices into its first area."""
+        self.cancel_edit()
+        before = copy.deepcopy(self.areas)
+        for g in groups:
+            self.areas[g[0]] = merge_areas([self.areas[i] for i in g])
+        gone = {i for g in groups for i in g[1:]}
+        if self.cur is not None:
+            self.cur = next((g[0] for g in groups if self.cur in g), self.cur)
+            self.cur -= sum(1 for i in gone if i < self.cur)
+        self.areas = [a for i, a in enumerate(self.areas) if i not in gone]
+        self.undo = (what, before, copy.deepcopy(self.areas))
+        self._refresh_areas()
+        self.schedule_redraw()
+        self.status.set(f"{len(before)} areas merged into {len(self.areas)}. "
+                        "Ctrl+Z undoes the merge.")
+
+    def undo_last(self):
+        """Undo the last merge, if the areas are still as it left them:
+        undoing it after other edits would throw those away."""
+        if self.undo is None:
+            self.status.set("Nothing to undo: Ctrl+Z undoes a merge of areas.")
+            return
+        what, before, after = self.undo
+        self.undo = None
+        if self.areas != after:
+            self.status.set(f"The {what} cannot be undone: the areas changed since.")
+            return
+        self.cancel_edit()
+        self.areas = before
+        self.cur = min(self.cur, len(before) - 1) if self.cur is not None else None
+        self._refresh_areas()
+        self.schedule_redraw()
+        self.status.set(f"Undone: the {what}.")
 
     def select_area(self, i: int):
         self.cancel_edit()  # an edit belongs to the area it started in
