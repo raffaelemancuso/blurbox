@@ -738,7 +738,7 @@ LINK_IOU = 0.3  # a box this close to a track's last box continues the track
 MAX_GROWTH = 4  # split a track whose union passes this many times its mean box area
 MARGIN = 0.1  # grow each area by this share of its size on every side
 AI_IMAGE_PX = 1024  # longest side of the frame sent to the model
-AI_WORKERS = 4  # requests at a time to a cloud provider; a local server gets one
+AI_WORKERS = 4  # requests at a time: Ollama took 1.1 s a frame so, 3 s one at a time
 AI_RETRIES = 3  # tries again after a rate limit (429) or a server error (5xx)
 # Providers with an OpenAI-compatible chat API: name -> (API URL, key variable)
 AI_PROVIDERS = {
@@ -846,9 +846,12 @@ def save_ai_settings(s: dict):
     os.chmod(path, 0o600)
 
 
-def detect(img: Image.Image, prompt: str, s: dict, timeout: float = 120) -> list["Rect"]:
+def detect(img: Image.Image, prompt: str, s: dict) -> list["Rect"]:
     """Ask the model in the settings `s` for the boxes of what `prompt`
     describes in `img`, through an OpenAI-compatible chat API."""
+    # A local server may answer the requests sent at once one after the
+    # other: the last waits for all the others before its own answer
+    timeout = 120 * AI_WORKERS if ai_is_local(s["url"]) else 120
     small = img.convert("RGB")
     small.thumbnail((AI_IMAGE_PX, AI_IMAGE_PX))
     buf = io.BytesIO()
@@ -996,7 +999,7 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
     its boxes into areas, each with its time range (None when `step` is None:
     one frame, so always on). Stops early once `cancel` is set; `progress`
     gets the percentage done."""
-    workers = 1 if ai_is_local(s["url"]) else AI_WORKERS
+    workers = AI_WORKERS
     samples = []
     reader = FrameReader(video, info)
     try:

@@ -17,6 +17,7 @@ What changed in each version. On a release, the version's section becomes the no
 - blurbox follows the latest ffmpeg only: rendering needs ffmpeg 9 or later, and an older one is refused with a message that names it
 - A clearer tooltip for the ffmpeg button, and one for Show effect
 - The list of areas has a scrollbar
+- Finding areas with a model on this computer (Ollama, LM Studio) sends four frames at a time, as with cloud providers: Ollama answers them together, about three times faster on a laptop GPU
 - Where areas with different effects overlap, black covers pixelate and pixelate covers blur, whatever the order of the areas, in the preview as in the render. A blurred area now blends with the picture around its edges, and pixelate blocks line up with the frame rather than with the area
 
 ## 0.4.1 (2026-12-15)

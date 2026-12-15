@@ -541,3 +541,43 @@ def test_only_the_latest_ffmpeg_renders(monkeypatch, line, ok):
     problem = bb.ffmpeg_unsupported()
     assert (problem is None) == ok
     assert ok or "ffmpeg 9" in problem
+
+
+@pytest.mark.media
+def test_a_local_server_gets_several_requests_at_a_time(media, monkeypatch):
+    """Ollama on a laptop GPU answered 4 requests at a time in 1.1 s a
+    frame, one at a time in 3 s."""
+    import threading
+    import time
+    lock, running, peak = threading.Lock(), [0], [0]
+
+    def slow(img, p, s):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.2)
+        with lock:
+            running[0] -= 1
+        return []
+    monkeypatch.setattr(bb, "detect", slow)
+    info = bb.probe(media["mp4"])
+    assert bb.ai_is_local(bb.AI_DEFAULTS["url"])
+    bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [0.0, 0.5, 1.0, 1.5],
+                  0.5, threading.Event(), lambda pct: None)
+    assert peak[0] == bb.AI_WORKERS > 1
+
+
+@pytest.mark.parametrize("url, local", [("http://localhost:11434/v1", True),
+                                        ("https://api.openai.com/v1", False)])
+def test_a_local_request_waits_for_those_queued_before_it(monkeypatch, url, local):
+    """A local server may answer the requests sent at once one after the
+    other: the last one waits for the others before its own answer."""
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append(timeout)
+        raise OSError("refused")
+    monkeypatch.setattr(bb.urllib.request, "urlopen", urlopen)
+    with pytest.raises(RuntimeError):
+        bb.detect(Image.new("RGB", (64, 64)), "faces", {**bb.AI_DEFAULTS, "url": url})
+    assert seen == [120 * bb.AI_WORKERS if local else 120]

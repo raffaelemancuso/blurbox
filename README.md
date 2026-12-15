@@ -171,10 +171,11 @@ its terms. To keep the frames on your PC, install
 ollama pull qwen3-vl:4b-instruct   # about 3 GB; qwen3-vl:8b-instruct draws tighter boxes
 ```
 
-On a laptop GPU (RTX 4050) `qwen3-vl:4b-instruct` takes about 4 s a frame:
-a minute for a 30-second video at one frame every 2 s. Use the `-instruct`
-models. Ollama's plain `qwen3-vl` tags reason before they answer, and take
-about ten times longer. Cloud providers get four frames at a time.
+blurbox sends four frames at a time, and Ollama answers them together: on a
+laptop GPU (RTX 4050) `qwen3-vl:4b-instruct` takes about 1.1 s a frame so,
+against 3 s one at a time, or about 20 seconds for a 30-second video at one
+frame every 2 s. Use the `-instruct` models. Ollama's plain `qwen3-vl` tags
+reason before they answer, and take about ten times longer.
 
 Provider, URL and model are remembered for the next time in
 `%APPDATA%\blurbox\ai.json` on Windows and `~/.config/blurbox/ai.json` on
