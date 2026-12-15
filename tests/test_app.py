@@ -823,6 +823,39 @@ def test_ai_settings_window_lists_the_models_of_the_server(app, fake_api):
     w.destroy()
 
 
+def test_ai_settings_window_tests_the_speed_on_the_open_video(app, monkeypatch):
+    seen = []
+
+    def fake(img, prompt, s):
+        seen.append(s["model"])
+        time.sleep(0.2)
+        return []
+    monkeypatch.setattr(bb, "detect", fake)
+    w = bb.AiSettingsWindow(app)
+    w.model.set("typed-model")  # filled in, not saved
+    w.step.set("0.5")
+
+    def wait_note(text):
+        end = time.time() + 20
+        while text not in w.speed_note.cget("text") and time.time() < end:
+            pump(app, 0.05)
+        return w.speed_note.cget("text")
+
+    w._test_speed()
+    note = wait_note("this video")
+    assert seen == ["typed-model"] * 4  # one batch of "Requests at a time"
+    assert "for the 6 frames of this video, one every 0.5 s" in note  # 3 s video
+    assert float(note.split()[0]) >= 0.05  # 0.2 s for 4 frames asked at once
+    assert "disabled" not in w.speed_button.state()
+
+    def boom(img, prompt, s):
+        raise RuntimeError("bad key")
+    monkeypatch.setattr(bb, "detect", boom)
+    w._test_speed()
+    assert "bad key" in wait_note("failed")
+    w.destroy()
+
+
 def test_ai_settings_window_swaps_the_key_with_the_provider(app):
     bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "key": "sk-o"})
     w = bb.AiSettingsWindow(app)

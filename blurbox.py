@@ -2099,7 +2099,7 @@ class AiSettingsWindow(ScanChoices):
 
     def __init__(self, app: "App", on_save=lambda: None):
         super().__init__(app.root)
-        self.on_save = on_save
+        self.app, self.on_save = app, on_save
         self.title("AI settings")
         self.transient(app.root)
         s = load_ai_settings()
@@ -2135,6 +2135,16 @@ class AiSettingsWindow(ScanChoices):
         tb.ToolTip(spin, text="Frames sent to the model at once. Ollama answers several "
                               "together, faster than one by one; fewer if a model on this PC "
                               "runs out of memory, or a provider limits the requests")
+        speed = tb.Frame(body)
+        self.speed_button = tb.Button(speed, text="Test speed", bootstyle="secondary-outline",
+                                      command=self._test_speed)
+        self.speed_button.pack(side="left")
+        self.speed_note = tb.Label(speed, bootstyle="secondary", wraplength=260, justify="left")
+        self.speed_note.pack(side="left", padx=(10, 0))
+        row(None, speed, sticky="w")
+        tb.ToolTip(self.speed_button, text="Asks the model about a few frames of the open "
+                                           "video, with the settings as filled in here, and says "
+                                           "how long Find areas would take on the whole video")
 
         row(None, tb.Separator(body), column=0, columnspan=2, pady=8)
         row(None, tb.Label(body, text="Find areas starts from these:", bootstyle="secondary"),
@@ -2210,22 +2220,68 @@ class AiSettingsWindow(ScanChoices):
             else "The frames are sent to this provider's servers. For private videos, "
                  "use Ollama or LM Studio, which run on this PC."))
 
-    def _save(self):
+    def _settings(self) -> dict:
+        """The settings as filled in. Raises ValueError saying what is wrong."""
         s = {"provider": self.provider.get(), "url": self.url.get().strip(),
              "model": self.model.get().strip(), "key": self.key.get().strip(),
              "keys": self.keys, "workers": self.workers.get().strip()}
+        s.update(self._scan_values())
+        if not (s["url"] and s["model"]):
+            raise ValueError("Fill in the API URL and the model.")
+        if not ai_value_ok("workers", s["workers"]):
+            raise ValueError(f"Requests at a time: a whole number from 1 to {AI_MAX_WORKERS}.")
+        return s
+
+    def _save(self):
         try:
-            s.update(self._scan_values())
-            if not (s["url"] and s["model"]):
-                raise ValueError("Fill in the API URL and the model.")
-            if not ai_value_ok("workers", s["workers"]):
-                raise ValueError(f"Requests at a time: a whole number from 1 to {AI_MAX_WORKERS}.")
-            save_ai_settings(s)
+            save_ai_settings(self._settings())
         except (ValueError, OSError) as e:
             messagebox.showerror("AI settings", str(e))
             return
         self.destroy()
         self.on_save()
+
+    def _test_speed(self):
+        """Time a few frames of the open video with the settings as filled in,
+        in the background, and say how long Find areas would take on it all."""
+        video, info = self.app.video, self.app.info
+        try:
+            if not video:
+                raise ValueError("Open a video first.")
+            s = self._settings()
+        except ValueError as e:
+            self.speed_note.config(text=str(e))
+            return
+        n = max(4, int(s["workers"]))  # at least one batch of requests at a time
+        times = [(k + 0.5) * info.duration / n for k in range(n)]
+        self.speed_note.config(text=f"Asking {s['model']} about {n} frames…")
+        self.speed_button.state(["disabled"])
+        out = {}
+
+        def ask():  # in a thread: no Tk calls here
+            t0 = time.monotonic()
+            try:
+                scan_video(video, info, ai_prompt(s), s, times, None, threading.Event(),
+                           lambda pct: None)
+                out["per"] = (time.monotonic() - t0) / n
+            except Exception as e:  # shown in the window
+                out["error"] = str(getattr(e, "reason", "") or e)
+
+        def show():
+            if not self.winfo_exists():
+                return
+            if not out:
+                self.after(100, show)
+                return
+            self.speed_button.state(["!disabled"])
+            frames = len(scan_times(info.duration, float(s["step"])))
+            self.speed_note.config(text=(
+                f"The test failed: {out['error']}" if "error" in out else
+                f"{out['per']:.2f} s a frame: about {fmt_left(out['per'] * frames)} for the "
+                f"{frames} frames of this video, one every {s['step']} s."))
+
+        threading.Thread(target=ask, daemon=True).start()
+        self.after(100, show)
 
 
 class AiWindow(ScanChoices):

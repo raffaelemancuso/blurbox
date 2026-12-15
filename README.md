@@ -260,6 +260,15 @@ against 3 s one at a time, or about 20 seconds for a 30-second video at one
 frame every 2 s. Use the `-instruct` models. Ollama's plain `qwen3-vl` tags
 reason before they answer, and take about ten times longer.
 
+To compare models or providers on your own video, press **Test speed** in
+AI → Settings: it asks the model, as filled in and not yet saved, about four
+frames of the open video (or as many as Requests at a time), and says how
+long a frame took and about how long Find areas would take on the whole
+video at the step set below, for example "0.54 s a frame: about 2 min 10 s
+for the 240 frames of this video, one every 0.5 s". Following moving areas
+at every frame adds a little to that. The first request to Ollama also loads
+the model, which can take a minute or two: press it again for the real speed.
+
 The AI settings are kept in `%APPDATA%\blurbox\ai.json` on Windows and
 `~/.config/blurbox/ai.json` on Linux (readable only by you), never in
 project files. So is the API key of
