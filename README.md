@@ -97,7 +97,9 @@ since a shortcut and the file type store absolute paths.
 - **Layout**: the frame and its timeline on the left, the areas and the
   selected one's settings in the sidebar on the right (drag the divider to
   resize it), files, zoom, quality, GPU and Render in the toolbar, messages in the
-  status bar. The theme is light or dark as the system is; the moon
+  status bar. While Find areas or a render runs, the status bar shows how
+  far it is and about how long is left, from the time spent so far, with
+  a Cancel button. The theme is light or dark as the system is; the moon
   button or View → Dark theme switches it. Help → Keyboard shortcuts lists
   the keys.
 - **Areas**: drag on the frame to draw the selected area, drag inside any

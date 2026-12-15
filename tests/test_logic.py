@@ -354,6 +354,11 @@ def test_a_server_that_cannot_list_its_models_raises(fake_api, status, body, err
         bb.list_models({**bb.AI_DEFAULTS, "url": fake_api.url})
 
 
+def test_time_left_reads_as_people_say_it():
+    assert [bb.fmt_left(s) for s in (0.3, 45, 59.6, 200, 3599, 3900)] == [
+        "1 s", "45 s", "1 min 00 s", "3 min 20 s", "59 min 59 s", "1 h 05 min"]
+
+
 def test_ai_settings_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))

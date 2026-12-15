@@ -1007,6 +1007,24 @@ def test_a_seek_pauses_playback(app):
     assert not app.playing
 
 
+def test_a_job_shows_the_time_left(app):
+    app.status.set("Asking m about 239 frames…")
+    app._set_busy(True)
+    app._show_progress(10)
+    assert app.status.get() == "Asking m about 239 frames…"  # too early to tell
+    app.job_t0 -= 10  # 10 s spent for a quarter
+    app._show_progress(25)
+    assert app.status.get() == "Asking m about 239 frames… 25%, about 30 s left"
+    assert app.progress["value"] == 25
+    app.scan_cancel = bb.threading.Event()
+    app.scan_cancel.set()
+    app.status.set("Cancelling…")
+    app._show_progress(50)
+    assert app.status.get() == "Cancelling…"
+    app.scan_cancel = None
+    app._set_busy(False)
+
+
 def test_back_to_the_start_with_the_button_or_home(app):
     app.seek(1.0)
     wait_frame(app)

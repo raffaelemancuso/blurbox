@@ -393,6 +393,16 @@ def fmt_time(t: float) -> str:
     return f"{int(h)}:{int(m):02d}:{s:06.3f}"
 
 
+def fmt_left(seconds: float) -> str:
+    """A time left as people say it: "45 s", "3 min 20 s", "1 h 05 min"."""
+    s = max(round(seconds), 1)
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60:02d} s"
+    return f"{s // 3600} h {round(s % 3600 / 60):02d} min"
+
+
 def parse_time(text: str) -> float:
     """Accept seconds (`75.5`), `m:ss` or `h:mm:ss.ff`."""
     parts = text.strip().split(":")
@@ -3263,11 +3273,24 @@ class App:
         self.cancel_btn.config(state="normal" if busy else "disabled")
         # Progress and Cancel sit in the status bar only while rendering
         if busy:
+            self.job_text, self.job_t0 = self.status.get(), time.monotonic()
+            self.cancelled = False  # a job cancelled earlier is over
             self.progress.pack(side="left", padx=(8, 4), before=self.file_label)
             self.cancel_btn.pack(side="left", padx=(0, 12), before=self.file_label)
         else:
             self.progress.pack_forget()
             self.cancel_btn.pack_forget()
+
+    def _show_progress(self, pct: float):
+        """The bar, and after the job's text the time left, as the time spent
+        so far predicts it, once there is enough to go on."""
+        self.progress["value"] = pct
+        if self.cancelled or (self.scan_cancel and self.scan_cancel.is_set()):
+            return  # the status bar says "Cancelling…"
+        spent = time.monotonic() - self.job_t0
+        if 0 < pct < 100 and spent >= 2:
+            self.status.set(f"{self.job_text} {pct:.0f}%, about "
+                            f"{fmt_left(spent * (100 - pct) / pct)} left")
 
     # Events from worker threads (Tk may only be touched from this thread) --
 
@@ -3278,7 +3301,7 @@ class App:
                 if ev[0] == "frame":
                     self._frame_arrived(*ev[1:])
                 elif ev[0] == "progress":
-                    self.progress["value"] = ev[1]
+                    self._show_progress(ev[1])
                 elif ev[0] == "done":
                     self._finished(*ev[1:])
                 elif ev[0] == "ai_done":
@@ -3471,7 +3494,7 @@ def _progress(what: str):
         if int(pct // 10) > shown[0]:
             shown[0] = int(pct // 10)
             spent = time.monotonic() - t0
-            left = f", about {round(spent * (100 - pct) / pct)} s left" if 0 < pct < 100 else ""
+            left = f", about {fmt_left(spent * (100 - pct) / pct)} left" if 0 < pct < 100 else ""
             _say(f"{what}: {pct:.0f}%{left}")
     return report
 
