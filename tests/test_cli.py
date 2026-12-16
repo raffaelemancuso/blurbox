@@ -78,10 +78,11 @@ def test_find_writes_nothing_over_a_file_or_when_nothing_is_found(video, asked, 
 
 def test_find_faces_on_this_pc_with_the_saved_choices_or_the_options(video, asked, monkeypatch,
                                                                      capsys):
-    used = []
+    used, gpus = [], []
 
-    def finder(name, score):
+    def finder(name, score, gpu=False, say=None):
         used.append((name, score))
+        gpus.append(gpu)
         return lambda bgr: [(100, 100, 40, 20)]
     monkeypatch.setattr(bb, "face_finder", finder)
     project = video.parent / "clip.blurbox"
@@ -104,12 +105,14 @@ def test_find_faces_on_this_pc_with_the_saved_choices_or_the_options(video, aske
     assert run("find", video, "--faces", "yunet", "--force") == 0  # OpenCV's
     assert used[-1] == ("YuNet", 0.6)
     assert run("find", video, "--faces", "yolo", "--force") == 0
-    assert used[-1] == ("YOLOv9t-face", 0.4)
+    assert used[-1] == ("YOLOv9t-face", 0.4) and not any(gpus)
+    assert run("find", video, "--faces", "--gpu", "--force") == 0  # on the graphics card
+    assert gpus[-1] is True
     assert bb.load_settings()["face_box_size"] == 1.5
     # Found and covered in one go
     assert run("render", video, "--faces") == 0
     assert (video.parent / "clip_covered.mp4").stat().st_size > 0
-    monkeypatch.setattr(bb, "face_finder", lambda name, score: lambda bgr: [])
+    monkeypatch.setattr(bb, "face_finder", lambda name, score, **_: lambda bgr: [])
     project.unlink()
     capsys.readouterr()
     assert run("find", video, "--faces") == 3 and not project.exists()

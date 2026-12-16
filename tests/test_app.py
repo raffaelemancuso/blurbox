@@ -784,8 +784,8 @@ def test_scan_shows_each_frames_boxes_as_they_come(app, monkeypatch):
 def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monkeypatch):
     names = []
 
-    def finder(name, score):
-        names.append((name, score))
+    def finder(name, score, gpu=False, say=None):
+        names.append((name, score, gpu))
         return lambda bgr: [(10, 20, 40, 40)]
     monkeypatch.setattr(bb, "face_finder", finder)
     bar = app.root.nametowidget(app.root["menu"])
@@ -798,7 +798,15 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     def window():
         ai.invoke(item)
         return next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: None)  # blurbox[gpu] not installed
     w = window()
+    assert not w.gpu.get() and str(w.gpu_box["state"]) == "disabled"
+    assert "blurbox[gpu]" in w.gpu_box["text"]
+    w.destroy()
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
+    w = window()
+    assert not w.gpu.get() and str(w.gpu_box["state"]) != "disabled"
+    w.gpu.set(True)
     assert w.detector.get() == "YuNet-n" and "recommended" in w.choice_texts["YuNet-n"]
     assert list(w.choice_texts) == list(bb.FACE_MODELS)
     assert (w.scale.get(), w.score.get(), w.mode.get()) == ("1.2", "0.75", bb.MODES["blur"])
@@ -825,14 +833,14 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     end = time.time() + 20
     while app.scan_cancel is not None and time.time() < end:
         pump(app)
-    assert names == [("YOLOv9t-face", 0.4)] and not w.winfo_exists()
+    assert names == [("YOLOv9t-face", 0.4, True)] and not w.winfo_exists()
     a, = app.areas
     assert a.mode == "pixelate" and a.ranges == [pytest.approx((0.0, 3.0), abs=0.02)]
     assert a.rect_at(1.0) == (0, 10, 60, 60)  # the face times 1.5, all along
     assert "1 area" in app.status.get()
     w = window()  # starts from the choices of the last search
-    assert (w.detector.get(), w.mode.get(), w.scale.get(), w.score.get()) == (
-        "YOLOv9t-face", bb.MODES["pixelate"], "1.5", "0.4")
+    assert (w.detector.get(), w.mode.get(), w.scale.get(), w.score.get(), w.gpu.get()) == (
+        "YOLOv9t-face", bb.MODES["pixelate"], "1.5", "0.4", True)
     w.detector.set("YuNet-n")
     assert w.score.get() == "0.75"
     w.destroy()

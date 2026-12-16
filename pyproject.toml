@@ -42,6 +42,14 @@ Source = "https://github.com/raffaelemancuso/blurbox"
 Issues = "https://github.com/raffaelemancuso/blurbox/issues"
 Changelog = "https://github.com/raffaelemancuso/blurbox/releases"
 
+# AI > Face detection on the graphics card, as blurbox[gpu]: any card on
+# Windows (DirectML), NVIDIA on Linux (CUDA, about 860 MB with its libraries)
+[project.optional-dependencies]
+gpu = [
+    "onnxruntime-directml>=1.24; sys_platform == 'win32'",
+    "onnxruntime-gpu[cuda,cudnn]>=1.32; sys_platform == 'linux'",
+]
+
 # A GUI entry point: on Windows it starts without a console window
 [project.gui-scripts]
 blurbox = "blurbox:main"
@@ -62,7 +70,9 @@ only-include = ["blurbox.py"]
 only-include = ["blurbox.py", "tests", "README.md", "LICENSE", "pyproject.toml"]
 
 [dependency-groups]
-dev = ["pytest>=9.1", "twine>=7"]
+# onnxruntime-directml also runs on the CPU: the tests check blurbox[gpu]'s
+# way with it (on Linux, onnxruntime-gpu would conflict, so they skip)
+dev = ["pytest>=9.1", "twine>=7", "onnxruntime-directml>=1.24; sys_platform == 'win32'"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

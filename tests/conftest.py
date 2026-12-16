@@ -19,6 +19,22 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True)
 
 
+@pytest.fixture(scope="session")
+def face_models(tmp_path_factory) -> Path:
+    """A settings folder with the face models, downloaded once a session
+    (8 MB); the tests that need them are skipped without a network."""
+    folder = tmp_path_factory.mktemp("models_cfg")
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv("APPDATA", str(folder))
+        m.setenv("XDG_CONFIG_HOME", str(folder))
+        try:
+            for name in bb.FACE_MODELS:
+                bb.face_model(name)
+        except OSError as e:
+            pytest.skip(f"cannot download the face models: {e}")
+    return folder
+
+
 def moving_frames(n: int = 25, fps: float = 10.0):
     """Gray frames of a textured square going along a curve over a still
     textured background, at `fps`, with the square's true box at each."""

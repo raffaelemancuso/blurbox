@@ -1124,7 +1124,7 @@ SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "outlines": True, "merge_sam
                      "merge_limit": True,
                      # AI > Face detection's choices; "face_scores": model -> least score
                      "face_model": "YuNet-n", "face_effect": "blur", "face_box_size": 1.2,
-                     "face_scores": {}}
+                     "face_scores": {}, "face_gpu": False}
 
 
 def settings_path() -> Path:
@@ -1697,40 +1697,114 @@ def face_model(name: str) -> Path:
     return path
 
 
-def face_finder(name: str, score: float | None = None):
+GPU_NAMES = {"DmlExecutionProvider": "DirectML", "CUDAExecutionProvider": "CUDA"}
+
+
+@functools.cache
+def gpu_runtime() -> str | None:
+    """The onnxruntime provider that runs models on the graphics card, if
+    blurbox[gpu] is installed and finds one: DirectML or CUDA."""
+    try:
+        import onnxruntime
+    except ImportError:
+        return None
+    have = onnxruntime.get_available_providers()
+    return next((p for p in GPU_NAMES if p in have), None)
+
+
+def _gpu_run(path: str, say):
+    """A function running the model at `path` on the graphics card: input
+    array -> outputs by name. None if it cannot, after telling `say` why."""
+    if (provider := gpu_runtime()) is None:
+        say("On the CPU: blurbox[gpu], which finds faces on the graphics card, is not "
+            "installed.")
+        return None
+    import onnxruntime as ort
+    try:
+        if provider == "CUDAExecutionProvider" and hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()  # CUDA's libraries, installed by pip
+        so = ort.SessionOptions()
+        so.enable_mem_pattern = False  # DirectML wants these two
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        # TF32, CUDA's default on recent cards, moved YOLO's boxes by up to 6 px
+        opts = {"use_tf32": "0"} if provider == "CUDAExecutionProvider" else {}
+        session = ort.InferenceSession(path, so, providers=[(provider, opts)] + [
+            "CPUExecutionProvider"] * (provider != "CPUExecutionProvider"))
+    except Exception as e:  # a driver or a card that will not: the CPU will
+        say(f"On the CPU: the graphics card could not be used ({e}).")
+        return None
+    outputs = [o.name for o in session.get_outputs()]
+    feed = session.get_inputs()[0].name
+    return lambda blob: dict(zip(outputs, session.run(None, {feed: blob})))
+
+
+def face_finder(name: str, score: float | None = None, gpu: bool = False,
+                say=lambda note: None):
     """A function giving the faces (x, y, w, h) in a frame, a BGR array, as
     face model `name` sees them: those of at least `score` (by default the
-    model's own, FACE_SCORES)."""
+    model's own, FACE_SCORES). With `gpu`, on the graphics card if
+    blurbox[gpu] finds one, else on the CPU, telling `say` why."""
     least = FACE_SCORES[name] if score is None else score
     import cv2  # only here: nothing else needs OpenCV, which takes a while to load
     # OpenCV 5 warns at each start that YuNet's network takes no target
     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
     path = str(face_model(name))
+    run = _gpu_run(path, say) if gpu else None
 
     def scaled(bgr, f):
         h, w = bgr.shape[:2]
         return bgr if f == 1 else cv2.resize(bgr, (max(1, round(w * f)), max(1, round(h * f))),
                                              interpolation=cv2.INTER_AREA)
 
-    if name.startswith("YuNet"):
+    if name.startswith("YuNet") and run:
+        def detect(img) -> list:
+            """(x, y, w, h) of each face, decoded as OpenCV's FaceDetectorYN does."""
+            h, w = img.shape[:2]
+            pad = np.zeros((-(-h // 32) * 32, -(-w // 32) * 32, 3), np.float32)
+            pad[:h, :w] = img
+            out = run(pad.transpose(2, 0, 1)[None])
+            boxes, scores = [], []
+            for s in (8, 16, 32):  # each output's cells are s px apart
+                sc = np.sqrt(np.clip(out[f"cls_{s}"][0, :, 0], 0, 1)
+                             * np.clip(out[f"obj_{s}"][0, :, 0], 0, 1))
+                i = np.flatnonzero(sc >= least)
+                b = out[f"bbox_{s}"][0, i]
+                row, col = np.divmod(i, pad.shape[1] // s)
+                bw, bh = np.exp(b[:, 2]) * s, np.exp(b[:, 3]) * s
+                boxes += np.stack([(col + b[:, 0]) * s - bw / 2, (row + b[:, 1]) * s - bh / 2,
+                                   bw, bh], axis=1).tolist()
+                scores += sc[i].tolist()
+            keep = cv2.dnn.NMSBoxes(boxes, scores, least, 0.3, top_k=5000)
+            return [boxes[k] for k in np.array(keep).flatten()]
+    elif name.startswith("YuNet"):
         net = cv2.FaceDetectorYN.create(path, "", (320, 320), least, 0.3, 5000)
 
+        def detect(img) -> list:
+            net.setInputSize((img.shape[1], img.shape[0]))
+            faces = net.detect(img)[1]
+            return [] if faces is None else [row[:4] for row in faces]
+
+    if name.startswith("YuNet"):
         def find(bgr):
             # YuNet knows faces of about 10 to 300 px: a second look at a
             # third of the size finds the larger ones
             f = min(1.0, FACE_PX / max(bgr.shape[:2]))
             boxes = []
             for g in (f, f / 3):
-                img = scaled(bgr, g)
-                net.setInputSize((img.shape[1], img.shape[0]))
-                faces = net.detect(img)[1]
-                for b in ([] if faces is None else
-                          [tuple(round(v / g) for v in row[:4]) for row in faces]):
+                for b in [tuple(round(v / g) for v in row) for row in detect(scaled(bgr, g))]:
                     if b[2] > 0 and b[3] > 0 and all(_iou(b, o) < 0.3 for o in boxes):
                         boxes.append(b)
             return boxes
     else:
-        net = cv2.dnn.readNetFromONNX(path)
+        if run:
+            def forward(blob):
+                return run(blob)["output0"]
+        else:
+            net = cv2.dnn.readNetFromONNX(path)
+
+            def forward(blob):
+                net.setInput(blob)
+                return net.forward()
 
         def look(img) -> list[tuple]:
             """(x, y, w, h, score) of each face in `img`, letterboxed into the model's square."""
@@ -1738,8 +1812,8 @@ def face_finder(name: str, score: float | None = None):
             side = max(h, w)
             square = np.zeros((side, side, 3), np.uint8)
             square[:h, :w] = img
-            net.setInput(cv2.dnn.blobFromImage(square, 1 / 255, (YOLO_PX, YOLO_PX), swapRB=True))
-            out = net.forward()[0].T  # a row a guess: center x, center y, w, h, score
+            blob = cv2.dnn.blobFromImage(square, 1 / 255, (YOLO_PX, YOLO_PX), swapRB=True)
+            out = forward(blob)[0].T  # a row a guess: center x, center y, w, h, score
             k = side / YOLO_PX
             return [((cx - bw / 2) * k, (cy - bh / 2) * k, bw * k, bh * k, sc)
                     for cx, cy, bw, bh, sc in out[out[:, 4] >= least]]
@@ -1778,7 +1852,8 @@ def face_choices() -> tuple[str, str, float, dict[str, float]]:
 
 
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
-               found=None, scale: float = FACE_SCALE, score: float | None = None
+               found=None, scale: float = FACE_SCALE, score: float | None = None,
+               gpu: bool = False, say=lambda note: None
                ) -> list[tuple[Rect, tuple[float, float], list]]:
     """Look for faces of at least `score` (face_finder) with face model
     `name` at every frame, up to FACE_RATE a second, each made `scale` times
@@ -1787,8 +1862,8 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
     unseen for up to FACE_PATIENCE s stays one area, followed across the gap
     by how it looked (track_keys). Returns nothing once `cancel` is set;
     `progress` gets the percentage done, and `found`, if given, the time and
-    faces of each frame."""
-    detect = face_finder(name, score)
+    faces of each frame. `gpu` and `say` as in face_finder."""
+    detect = face_finder(name, score, gpu=gpu, say=say)
     step = face_step(info.fps)
     times = scan_times(info.duration, step)
     samples = []
@@ -2749,6 +2824,16 @@ class FaceWindow(tk.Toplevel):
                              "and more faces missed", wraplength=330, justify="left").pack(
             side="left", padx=(6, 0))
         row("Least score", least, sticky="w")
+        # On the graphics card only if blurbox[gpu] finds a way to it
+        runtime = gpu_runtime()
+        self.gpu = tk.BooleanVar(value=bool(runtime) and load_settings()["face_gpu"])
+        self.gpu_box = tb.Checkbutton(
+            body, variable=self.gpu, bootstyle="round-toggle",
+            text=f"On the graphics card ({GPU_NAMES.get(runtime, runtime)}): faster on long "
+                 "or large videos" if runtime else
+                 "On the graphics card: install blurbox[gpu] to use it",
+            state="normal" if runtime else "disabled")
+        row("Graphics card", self.gpu_box, sticky="w")
         row(None, tb.Label(body, text="It looks at every frame, up to 30 a second, on this PC: "
                                       "no frame is sent anywhere. The first time, the model is "
                                       "downloaded: 0.3 MB for a YuNet, 7 MB for YOLO.",
@@ -2788,9 +2873,10 @@ class FaceWindow(tk.Toplevel):
                                                if v == self.mode.get())
         s = load_settings()
         save_settings({**s, "face_model": name, "face_effect": mode, "face_box_size": scale,
-                       "face_scores": {**s["face_scores"], name: score}})
+                       "face_scores": {**s["face_scores"], name: score},
+                       "face_gpu": self.gpu.get()})
         self.destroy()
-        self.app.start_faces(name, mode, scale, score)
+        self.app.start_faces(name, mode, scale, score, self.gpu.get())
 
 
 class App:
@@ -4374,14 +4460,15 @@ class App:
                             self.video, self.info, prompt, s, times, step, cancel, progress, found))
 
     def start_faces(self, name: str, mode: str, scale: float = FACE_SCALE,
-                    score: float | None = None):
+                    score: float | None = None, gpu: bool = False):
         """Look for faces of at least `score` with face model `name` at every
-        frame, each box made `scale` times as large, as start_scan."""
+        frame, each box made `scale` times as large, on the graphics card if
+        `gpu`, as start_scan."""
         step = face_step(self.info.fps)
-        self._start_job(f"Looking for faces with {name}…", step, mode,
-                        lambda cancel, progress, found: find_faces(
+        self._start_job(f"Looking for faces with {name}{' on the graphics card' * gpu}…",
+                        step, mode, lambda cancel, progress, found: find_faces(
                             self.video, self.info, name, cancel, progress, found, scale,
-                            score))
+                            score, gpu, lambda note: self.scan_notes.append(note)))
 
     def _start_job(self, text: str, step: float | None, mode: str, job):
         """Run `job(cancel, progress, found)` in a thread: an AI scan, whose
@@ -4390,6 +4477,7 @@ class App:
             return
         self.scan_cancel, self.scan_mode = threading.Event(), mode
         self.scan_boxes, self.scan_step = [], step
+        self.scan_notes = []  # what the job says on the way, shown at its end
         self.progress["value"] = 0
         self.status.set(text)
         self._set_busy(True)
@@ -4425,6 +4513,8 @@ class App:
             n = len(result)
             self.status.set(f"The AI found {n} area{'s' * (n != 1)}: check them, "
                             "then adjust or delete any.")
+        if self.scan_notes and not cancelled and not isinstance(result, Exception):
+            self.status.set(f"{self.status.get()} {' '.join(self.scan_notes)}")
 
     def close(self):
         running = ("A render" if self.proc and self.proc.poll() is None
@@ -4520,9 +4610,12 @@ def _cli_faces(a, video: Path, info: VideoInfo) -> list[Area]:
     name, effect, scale, scores = face_choices()
     if isinstance(a.faces, str):
         name = FACES[a.faces]
-    _say(f"Looking for faces with {name} at every frame, on this PC")
+    where = (f"on the graphics card ({GPU_NAMES.get(rt, rt)})"
+             if a.gpu and (rt := gpu_runtime()) else "on this PC")
+    _say(f"Looking for faces with {name} at every frame, {where}")
     found = find_faces(video, info, name, threading.Event(), _progress("Frames"),
-                       scale=a.box_size or scale, score=a.least_score or scores[name])
+                       scale=a.box_size or scale, score=a.least_score or scores[name],
+                       gpu=a.gpu, say=_say)
     return [Area(*rect, a.effect or effect, ranges=[rng], keys=keys) for rect, rng, keys in found]
 
 
@@ -4541,6 +4634,9 @@ def cli(argv: list[str]) -> int:
     find.add_argument("input", type=Path, metavar="VIDEO")
     find.add_argument("-o", "--output", type=Path, metavar="PROJECT",
                       help="the project file to write (default: <video>.blurbox)")
+    find.add_argument("--gpu", action="store_true",
+                      help="with --faces, find the faces on the graphics card (needs "
+                           "blurbox[gpu]; else on the CPU)")
     render = sub.add_parser("render", help="render a project, or find and render a video",
                             description="Render a project; or, given a video and --look-for, "
                             "--prompt or --faces, find what to cover and render it in one go.")
@@ -4551,7 +4647,8 @@ def cli(argv: list[str]) -> int:
                         help="video quality, lower is better (default: the project's, or 18)")
     render.add_argument("--gpu", action="store_true",
                         help="encode on the graphics card (NVIDIA or Intel) if one can: "
-                             "many times faster, bigger files")
+                             "many times faster, bigger files; with --faces, find the faces "
+                             "on it too (needs blurbox[gpu])")
     for p in (find, render):
         what = p.add_mutually_exclusive_group()
         what.add_argument("--look-for", choices=LOOK_FOR,
@@ -4590,6 +4687,8 @@ def cli(argv: list[str]) -> int:
         parser.error("--every must be a number of seconds above 0")
     if a.faces is None and (a.box_size is not None or a.least_score is not None):
         parser.error("--box-size and --least-score go with --faces")
+    if a.command == "find" and a.gpu and a.faces is None:
+        parser.error("--gpu goes with --faces: the AI models run where --provider says")
     if a.box_size is not None and not 1 <= a.box_size <= 3:
         parser.error("--box-size must be a number from 1 to 3")
     if a.least_score is not None and not 0 < a.least_score < 1:

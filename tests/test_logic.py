@@ -14,6 +14,8 @@ import blurbox as bb
 from blurbox import Area, VideoInfo
 from conftest import moving_frames, moving_video
 
+DATA = Path(__file__).parent / "data"
+
 ALL_ENCODERS = frozenset({"libx264", "libx265", "libsvtav1", "libvpx-vp9", "libopus",
                           "aac", "alac", "flac", "mov_text", "webvtt"})
 
@@ -808,7 +810,7 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
     import threading
     seen = []
 
-    def finder(name, score):
+    def finder(name, score, **_):
         assert (name, score) == ("YuNet", None)  # None: the model's own least score
 
         def detect(bgr):
@@ -825,7 +827,7 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
     assert len(keys) == 2  # a straight line needs only its ends
     assert Area(keys=keys).rect_at(1.5)[0] == pytest.approx(10 + 46 - 4, abs=1)  # 1.2 by default
 
-    monkeypatch.setattr(bb, "face_finder", lambda name, score: lambda bgr: [(100, 100, 40, 20)])
+    monkeypatch.setattr(bb, "face_finder", lambda name, score, **_: lambda bgr: [(100, 100, 40, 20)])
     for scale, box in ((1.5, (90, 95, 60, 30)), (1.0, (100, 100, 40, 20))):
         (rect, _, _), = bb.find_faces(media["mp4"], info, "YuNet", threading.Event(),
                                       done.append, lambda t, boxes: live.append(boxes),
@@ -834,7 +836,7 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
 
     cancel, seen = threading.Event(), []
 
-    def stopper(name, score):
+    def stopper(name, score, **_):
         def detect(bgr):
             seen.append(1)
             if len(seen) == 5:
@@ -853,7 +855,7 @@ def test_find_faces_follows_a_face_it_misses_for_up_to_a_second(media, tmp_path,
     truth = moving_video(video)  # 10 fps: every frame is looked at
     seen = []
 
-    def finder(name, score):
+    def finder(name, score, **_):
         def detect(bgr):
             seen.append(1)
             k = len(seen) - 1
@@ -878,7 +880,7 @@ def test_find_faces_follows_a_face_it_misses_for_up_to_a_second(media, tmp_path,
         def detect(bgr):
             n.append(1)
             return [] if 30 <= len(n) <= 41 else [(10 + far * (len(n) > 41), 100, 20, 20)]
-        return lambda name, score: detect
+        return lambda name, score, **_: detect
     info = bb.probe(media["mp4"])
     for far, areas in ((60, 1), (280, 2)):
         monkeypatch.setattr(bb, "face_finder", found_again(far))
@@ -927,6 +929,44 @@ def test_a_face_model_is_downloaded_once_and_checked(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="SHA-256"):
         bb.face_model("Test")
     assert list(path.parent.iterdir()) == []  # nothing half-checked is left
+
+
+def tos_frame():
+    """A frame of Tears of Steel with two faces, as BGR (tests/data/README.md)."""
+    import numpy as np
+    return np.ascontiguousarray(np.asarray(Image.open(DATA / "tos_faces.jpg"))[:, :, ::-1])
+
+
+@pytest.mark.parametrize("name", list(bb.FACE_MODELS))
+def test_on_the_graphics_card_a_face_model_finds_what_it_finds_with_opencv(
+        name, face_models, monkeypatch):
+    pytest.importorskip("onnxruntime")
+    use_config(monkeypatch, face_models)
+    img = tos_frame()
+    cpu = sorted(bb.face_finder(name)(img))
+    # The graphics card's way, onnxruntime, here on the CPU
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "CPUExecutionProvider")
+    notes = []
+    card = sorted(bb.face_finder(name, gpu=True, say=notes.append)(img))
+    assert len(cpu) == 2 and len(card) == 2 and notes == []
+    for a, b in zip(cpu, card):
+        assert near(a, b), (a, b)
+
+
+def test_face_detection_goes_on_on_the_cpu_without_a_graphics_card(face_models, monkeypatch):
+    use_config(monkeypatch, face_models)
+    notes = []
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: None)  # blurbox[gpu] not installed
+    assert len(bb.face_finder("YuNet", gpu=True, say=notes.append)(tos_frame())) == 2
+    assert "blurbox[gpu]" in notes[0]
+    ort = pytest.importorskip("onnxruntime")
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
+
+    def fails(*a, **k):
+        raise RuntimeError("no device")
+    monkeypatch.setattr(ort, "InferenceSession", fails)
+    assert len(bb.face_finder("YuNet", gpu=True, say=notes.append)(tos_frame())) == 2
+    assert "no device" in notes[1] and "CPU" in notes[1]
 
 
 # Merging areas --------------------------------------------------------------
