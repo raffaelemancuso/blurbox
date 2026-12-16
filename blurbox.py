@@ -88,8 +88,22 @@ import numpy as np
 import ttkbootstrap as tb
 from PIL import Image, ImageTk
 
-FFMPEG = shutil.which("ffmpeg")
-FFPROBE = shutil.which("ffprobe")
+
+def bundled(name: str) -> str | None:
+    """Program `name` of the ffmpeg shipped inside the ready-made program
+    (tools/build_binary.py), which PyInstaller unpacks into sys._MEIPASS."""
+    base = getattr(sys, "_MEIPASS", None)
+    path = base and Path(base, "ffmpeg", "bin", name + (".exe" if sys.platform == "win32" else ""))
+    if not (path and path.exists()):
+        return None
+    if sys.platform != "win32" and not os.access(path, os.X_OK):
+        path.chmod(0o755)  # PyInstaller unpacks data files without their x bit
+    return str(path)
+
+
+# The ready-made program's own ffmpeg first: it is the one tested with it
+FFMPEG = bundled("ffmpeg") or shutil.which("ffmpeg")
+FFPROBE = bundled("ffprobe") or shutil.which("ffprobe")
 # Keep ffmpeg from flashing a console window on Windows
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 POLL_MS = 15  # how often the GUI picks up results from worker threads
@@ -1310,7 +1324,8 @@ def _apart(last: Rect, b: Rect, gaps: int, follow: bool) -> float:
 
 def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, duration: float,
                      width: int, height: int, follow: bool = True,
-                     moving: bool = False, patience: int = 1) -> list[tuple]:
+                     moving: bool = False, patience: int = 1,
+                     grow: float = MARGIN) -> list[tuple]:
     """Turn the boxes found at each sample time into fixed areas: a box joins
     the track whose last box it is nearest to, the nearest pairs first (with
     `follow`: within a couple of box sizes, so a face that runs stays one
@@ -1320,14 +1335,15 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
     one that moves too far for a single rectangle is split; with `follow`
     the next piece starts at the last box of the one before, so the object
     is covered on its way between them. Each area covers its track's boxes
-    plus a margin, from half a step before its first sample to half a step
-    after its last: (rect, (start, end)). With `moving`, a track is never
+    plus a margin of `grow` times their size on every side, from half a
+    step before its first sample to half a step after its last: (rect,
+    (start, end)). With `moving`, a track is never
     split, and comes with its keys, (t, x, y, w, h) per box plus the margin,
     to move with its object: (rect, (start, end), keys), no keys for a track
     of one box."""
     def margin(b: Rect) -> Rect:
         x, y, w, h = b
-        mx, my = round(w * MARGIN), round(h * MARGIN)
+        mx, my = round(w * grow), round(h * grow)
         x0, y0 = max(x - mx, 0), max(y - my, 0)
         return x0, y0, min(x + w + mx, width) - x0, min(y + h + my, height) - y0
 
@@ -1611,6 +1627,7 @@ YOLO_SCORE = 0.5  # and for YOLO
 YOLO_PX = 640  # the YOLO model's input: a square this wide, no other size
 TILE_OVERLAP = 96  # px, so a face on the edge of a tile is whole in the next
 FACE_PATIENCE = 0.5  # s a face may go unseen and still be the same area
+FACE_SCALE = 1.2  # each face's box is made this many times as large, around its center
 
 
 def face_step(fps: float) -> float:
@@ -1715,10 +1732,11 @@ def face_finder(name: str):
 
 
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
-               found=None) -> list[tuple[Rect, tuple[float, float], list]]:
+               found=None, scale: float = FACE_SCALE
+               ) -> list[tuple[Rect, tuple[float, float], list]]:
     """Look for faces with face model `name` at every frame, up to FACE_RATE
-    a second, and turn them into areas that move with them: (rect, time
-    range, keys). A face unseen for up to FACE_PATIENCE s stays one area,
+    a second, each made `scale` times as large around its center, and turn
+    them into areas that move with them: (rect, time range, keys). A face unseen for up to FACE_PATIENCE s stays one area,
     in a straight line across the gap. Returns nothing once `cancel` is set;
     `progress` gets the percentage done, and `found`, if given, the time and
     faces of each frame."""
@@ -1734,7 +1752,10 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
             got = reader.bgr(t)
             if got is None or (samples and got[1] <= samples[-1][0]):  # past the end
                 break
-            boxes = detect(got[0])
+            boxes = [r for x, y, w, h in detect(got[0])
+                     if (r := Area(round(x + w * (1 - scale) / 2), round(y + h * (1 - scale) / 2),
+                                   round(w * scale), round(h * scale)
+                                   ).clipped(info.width, info.height))]
             samples.append((got[1], boxes))
             if found:
                 found(got[1], boxes)
@@ -1743,7 +1764,7 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
         reader.close()
     progress(100.0)
     areas = merge_detections(samples, step, info.duration, info.width, info.height,
-                             moving=True, patience=round(FACE_PATIENCE / step))
+                             moving=True, patience=round(FACE_PATIENCE / step), grow=0)
     return [(rect, rng, simplify_keys(keys, TRACK_TOL) if keys else [])
             for rect, rng, keys in areas]
 
@@ -2623,6 +2644,7 @@ class FaceWindow(tk.Toplevel):
         row = grid_rows(body)
         self.detector = tk.StringVar(value=next(iter(FACE_MODELS)))
         self.mode = tk.StringVar(value=MODES[load_ai_settings()["effect"]])
+        self.scale = tk.StringVar(value=str(FACE_SCALE))
         self.choice_texts = {
             "YuNet": "YuNet (recommended): fast, finds faces from tiny to close-up",
             "YOLOv9t-face": "YOLOv9t-face: about 8 times slower, takes fewer backs of heads "
@@ -2634,6 +2656,12 @@ class FaceWindow(tk.Toplevel):
         row("Model", models)
         row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
                                   state="readonly", width=14), sticky="w")
+        size = tb.Frame(body)
+        tb.Spinbox(size, textvariable=self.scale, from_=1.0, to=3.0, increment=0.1,
+                   width=5).pack(side="left")
+        tb.Label(size, text="× each face found: 1.2 is 20% larger, around its center").pack(
+            side="left", padx=(6, 0))
+        row("Box size", size, sticky="w")
         row(None, tb.Label(body, text="It looks at every frame, up to 30 a second, on this PC: "
                                       "no frame is sent anywhere. The first time, the model is "
                                       "downloaded (YuNet 0.2 MB, YOLO 7 MB).",
@@ -2648,10 +2676,17 @@ class FaceWindow(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.destroy())
 
     def _find(self):
+        try:
+            scale = float(self.scale.get().replace(",", "."))
+            if not 1 <= scale <= 3:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Face detection", "The box size must be a number from 1 to 3.")
+            return
         name, mode = self.detector.get(), next(k for k, v in MODES.items()
                                                if v == self.mode.get())
         self.destroy()
-        self.app.start_faces(name, mode)
+        self.app.start_faces(name, mode, scale)
 
 
 class App:
@@ -4234,12 +4269,13 @@ class App:
                         lambda cancel, progress, found: scan_video(
                             self.video, self.info, prompt, s, times, step, cancel, progress, found))
 
-    def start_faces(self, name: str, mode: str):
-        """Look for faces with face model `name` at every frame, as start_scan."""
+    def start_faces(self, name: str, mode: str, scale: float = FACE_SCALE):
+        """Look for faces with face model `name` at every frame, each box made
+        `scale` times as large, as start_scan."""
         step = face_step(self.info.fps)
         self._start_job(f"Looking for faces with {name}…", step, mode,
                         lambda cancel, progress, found: find_faces(
-                            self.video, self.info, name, cancel, progress, found))
+                            self.video, self.info, name, cancel, progress, found, scale))
 
     def _start_job(self, text: str, step: float | None, mode: str, job):
         """Run `job(cancel, progress, found)` in a thread: an AI scan, whose

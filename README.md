@@ -19,8 +19,10 @@ Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 ## Requirements
 
 - Python 3.11 or newer, except for the [ready-made programs](#download)
-- ffmpeg and ffprobe 9 or later on `PATH` (they are separate programs, not
-  installed with blurbox; see [ffmpeg versions](#ffmpeg-versions)). A full
+- ffmpeg and ffprobe 9 or later on `PATH`, except for the
+  [ready-made programs](#download), which include them (they are separate
+  programs, not installed with the Python package; see
+  [ffmpeg versions](#ffmpeg-versions)). A full
   build is recommended, so the encoders used to keep the source codec
   (libx265, libsvtav1, libvpx-vp9, libopus) are available. On Windows, e.g.
   the "full" build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/); on
@@ -50,9 +52,16 @@ Every [release](https://github.com/raffaelemancuso/blurbox/releases/latest)
 has a ready-made program for Windows and one for Linux (64-bit), which need
 no Python: `blurbox-<version>-windows-x64.exe` and
 `blurbox-<version>-linux-x64`. Download one and start it. On Linux, make it
-executable first (`chmod +x blurbox-*-linux-x64`). ffmpeg and ffprobe must
-still be on `PATH`. For the [command line](#command-line) on Windows there is
-also `blurbox-cli-<version>-windows-x64.exe`.
+executable first (`chmod +x blurbox-*-linux-x64`). They include ffmpeg and
+ffprobe, so nothing else needs installing: the latest ffmpeg release, from
+[BtbN's builds](https://github.com/BtbN/FFmpeg-Builds) (GPL 3.0; its source
+is at [ffmpeg.org](https://ffmpeg.org/download.html)), used even if another
+ffmpeg is on `PATH`. They are about 300 MB, and take about 13 s to start on
+a laptop, while they unpack (the very first start can take a minute, while
+Windows checks the new file). The face models of
+[Face detection](#face-detection) are downloaded the first time they are
+used. For the [command line](#command-line) on Windows there is also
+`blurbox-cli-<version>-windows-x64.exe`.
 
 Windows may warn that the program comes from an unknown publisher, since it
 is not signed: choose "More info", then "Run anyway".
@@ -293,6 +302,13 @@ environment variable is used, and only with the provider's own URL:
 
 ## Face detection
 
+![blurbox finding the faces of two actors on a bridge with AI → Face detection, then playing the clip with both faces blurred as they move](https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/face_detection.gif)
+
+*AI → Face detection with YuNet, then the clip played with Show effect on:
+each face is an area that moves with it. Clip from
+[Tears of Steel](https://mango.blender.org/), © 2012 Blender Foundation,
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+
 **AI → Face detection…** finds every face with a face detector that runs on
 this PC, with no vision model or server, and adds an area that moves with
 each face:
@@ -303,6 +319,9 @@ each face:
   about 8 times slower, since it also looks at the frame in 640-pixel tiles
   so as not to miss small faces, and takes fewer backs of heads for faces.
 - **Effect**: blur by default (the effect set in AI → Settings).
+- **Box size**: how many times as large as the face found each area is,
+  around its center, from 1 to 3: 1.2 by default, 20% larger, so the edges
+  of the face stay covered as it moves.
 
 It looks at every frame, up to 30 a second (every second frame of a 60 fps
 video), with frames larger than 1080p scaled down to it (a 4K frame is
