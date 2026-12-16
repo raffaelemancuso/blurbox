@@ -4047,15 +4047,20 @@ class App:
                 items.append((a, rect))
         return items + self._scan_items(t)
 
+    def _scan_near(self, when: float, t: float) -> bool:
+        """Whether a box the scan found at `when` shows at time `t`: from half
+        a step before its frame to half after."""
+        return abs(when - t) <= (self.scan_step or 0) / 2 + 0.5 / self.info.fps
+
     def _scan_items(self, t: float) -> list[tuple[Area, tuple[int, int, int, int]]]:
         """The boxes the running scan has had so far, as a preview until its
-        areas come: each from half a step before its frame to half after."""
-        near = (self.scan_step or 0) / 2 + 0.5 / self.info.fps
+        areas come."""
         items = []
         for when, box in self.scan_boxes:
-            a = Area(*box, self.scan_mode)
-            if abs(when - t) <= near and (rect := a.clipped(self.info.width, self.info.height)):
-                items.append((a, rect))
+            if self._scan_near(when, t):  # an hour's scan has 100,000s of boxes
+                a = Area(*box, self.scan_mode)
+                if rect := a.clipped(self.info.width, self.info.height):
+                    items.append((a, rect))
         return items
 
     def render_canvas(self):
@@ -4841,7 +4846,8 @@ class App:
                     self._finished(*ev[1:])
                 elif ev[0] == "ai_boxes":
                     self.scan_boxes += [(ev[1], box) for box in ev[2]]
-                    self.schedule_redraw()
+                    if ev[2] and self._scan_near(ev[1], self._now()):
+                        self.schedule_redraw()
                 elif ev[0] == "ai_done":
                     self._scan_finished(*ev[1:])
                 elif ev[0] == "call":  # a thread's result, handled on Tk's thread

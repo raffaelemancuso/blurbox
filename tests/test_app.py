@@ -832,6 +832,24 @@ def test_scan_shows_each_frames_boxes_as_they_come(app, monkeypatch):
     assert not app.canvas.find_withtag("scanbox") and len(app.areas) == 1
 
 
+def test_a_long_scan_redraws_the_frame_only_for_the_boxes_found_near_it(app, monkeypatch):
+    # An hour of video with two faces a frame: 216,000 boxes by the end
+    app.scan_step, app.scan_mode = 1 / 30, "blur"
+    app.scan_boxes = [(k / 30, (10, 10, 40, 40)) for k in range(216_000)]
+    start = time.perf_counter()
+    assert 0 < len(app._scan_items(0.0)) <= 2  # within half a step of the frame
+    assert time.perf_counter() - start < 0.15
+    drawn = []
+    monkeypatch.setattr(app, "render_canvas", lambda: drawn.append(1))
+    for k in range(50):  # the scan goes on far from the frame shown
+        app.events.put(("ai_boxes", 100 + k / 30, [(10, 10, 40, 40)]))
+    pump(app)
+    assert drawn == [] and len(app.scan_boxes) == 216_050
+    app.events.put(("ai_boxes", app._now(), [(20, 20, 40, 40)]))  # one on it
+    pump(app)
+    assert drawn
+
+
 def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monkeypatch):
     names = []
 
