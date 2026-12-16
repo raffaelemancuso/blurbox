@@ -1,9 +1,12 @@
 """Real videos: probing, frame reading, and renders checked frame by frame
 and stream by stream. Needs ffmpeg and ffprobe on PATH."""
 
+import os
 import struct
 import subprocess
+import sys
 import time
+from pathlib import Path
 
 import av
 import pytest
@@ -49,6 +52,21 @@ def test_probe_reads_size_codecs_and_streams(media, tmp_path):
     bad.write_bytes(b"hello")
     with pytest.raises(RuntimeError):
         bb.probe(bad)
+
+
+def test_a_video_with_a_non_ascii_title_is_probed_without_python_utf8_mode(media, tmp_path):
+    # The frozen exe and `uv tool install` run without UTF-8 mode, where
+    # text=True decodes ffprobe's JSON as cp1252: 東京 has no cp1252 bytes
+    src = tmp_path / "titled.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(media["mp4"]), "-c", "copy",
+                    "-metadata", "title=東京 Łódź", str(src)], check=True)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+    res = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-c",
+         "import blurbox, sys; print(blurbox.probe(sys.argv[1]).width)", str(src)],
+        cwd=Path(bb.__file__).parent, env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "320"
 
 
 def test_a_rotated_video_is_probed_read_and_rendered_upright(media, tmp_path):

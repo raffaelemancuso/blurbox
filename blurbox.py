@@ -559,7 +559,7 @@ def parse_time(text: str) -> float:
 def probe(path: Path) -> VideoInfo:
     res = subprocess.run(
         [FFPROBE, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
-        capture_output=True, text=True, creationflags=NO_WINDOW,
+        capture_output=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
     )
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or "ffprobe failed")
