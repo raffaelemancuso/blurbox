@@ -1656,8 +1656,9 @@ FACE_PX = 1920  # longest side a frame is looked at with: a 4K frame at 1080p
 # The least score of a face (0 to 1) of each model, unless changed in the
 # Face detection window: YuNet-n at 0.6 put boxes on windows and shirts of a
 # basketball video, at 0.75 fewer and still on every face, at 0.85 it missed
-# faces; YuNet and YOLO keep their authors' defaults
-FACE_SCORES = {"YuNet-n": 0.75, "YuNet": 0.6, "YOLOv9t-face": 0.5}
+# faces; 0.65, between them, chosen on that video's frames with Find in this
+# frame; YuNet and YOLO keep their authors' defaults
+FACE_SCORES = {"YuNet-n": 0.65, "YuNet": 0.6, "YOLOv9t-face": 0.5}
 YOLO_PX = 640  # the YOLO model's input: a square this wide, no other size
 TILE_OVERLAP = 96  # px, so a face on the edge of a tile is whole in the next
 FACE_PATIENCE = 1.0  # s a face may go unseen (in profile, behind an arm) and stay one area
@@ -4154,10 +4155,11 @@ class App:
                                (c[2], c[3]), (mx, c[3]), (c[0], c[3]), (c[0], my)]:
                     self.canvas.create_rectangle(hx - 4, hy - 4, hx + 4, hy + 4, fill="white",
                                                  outline="black", tags="rect")
-        for _, (x, y, w, h) in self._scan_items(t) if self.outlines.get() else []:
+        for _, (x, y, w, h) in self._scan_items(t):
             c = [self.offx + x * self.scale, self.offy + y * self.scale,
                  self.offx + (x + w) * self.scale, self.offy + (y + h) * self.scale]
-            # Cyan: what the model has found so far, until the scan's areas come
+            # Cyan: what the model has found so far, until the scan's areas come, or
+            # what Find in this frame found. Not areas, so Outlines off keeps it
             self.canvas.create_rectangle(*c, outline="black", width=4, tags=("rect", "scanbox"))
             self.canvas.create_rectangle(*c, outline="#30d0ff", width=2, tags=("rect", "scanbox"))
 
@@ -5191,7 +5193,7 @@ def cli(argv: list[str]) -> int:
         p.add_argument("--least-score", type=float, metavar="S",
                        help="with --faces, --text, --objects or --plates, keep what the model "
                             "scores at least S, between 0 and 1 (default: as in AI > Face, "
-                            "Text, Object or Plate detection, at first 0.75 for yunet-n, 0.6 "
+                            "Text, Object or Plate detection, at first 0.65 for yunet-n, 0.6 "
                             "for yunet, 0.5 for yolo, 0.6 for text, 0.35 for objects, 0.4 for "
                             "plates)")
         when = p.add_mutually_exclusive_group()

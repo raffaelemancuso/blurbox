@@ -91,7 +91,7 @@ def test_find_faces_on_this_pc_with_the_saved_choices_or_the_options(video, aske
         [a] = bb.read_project(project)[1]
         return a.mode, (a.x, a.y, a.w, a.h)
     assert run("find", video, "--faces") == 0  # at first YuNet-n, with its own score
-    assert used == [("YuNet-n", 0.75)] and asked == []
+    assert used == [("YuNet-n", 0.65)] and asked == []
     assert area() == ("blur", (96, 98, 48, 24))  # 1.2 times as large, around its center
     # The choices AI > Face detection saved
     bb.save_settings({**bb.load_settings(), "face_model": "YOLOv9t-face", "face_effect": "black",

@@ -850,14 +850,14 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     w.gpu.set(True)
     assert w.detector.get() == "YuNet-n" and "recommended" in w.choice_texts["YuNet-n"]
     assert list(w.choice_texts) == list(bb.FACE_MODELS)
-    assert (w.scale.get(), w.score.get(), w.mode.get()) == ("1.2", "0.75", bb.MODES["blur"])
+    assert (w.scale.get(), w.score.get(), w.mode.get()) == ("1.2", "0.65", bb.MODES["blur"])
     w.detector.set("YOLOv9t-face")
     assert w.score.get() == "0.5"  # each model has its own
     w.score.set("0.4")
     w.detector.set("YuNet")  # OpenCV's
     assert w.score.get() == "0.6"
     w.detector.set("YuNet-n")
-    assert w.score.get() == "0.75"
+    assert w.score.get() == "0.65"
     w.detector.set("YOLOv9t-face")
     assert w.score.get() == "0.4"
     w.mode.set(bb.MODES["pixelate"])
@@ -883,7 +883,7 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     assert (w.detector.get(), w.mode.get(), w.scale.get(), w.score.get(), w.gpu.get()) == (
         "YOLOv9t-face", bb.MODES["pixelate"], "1.5", "0.4", True)
     w.detector.set("YuNet-n")
-    assert w.score.get() == "0.75"
+    assert w.score.get() == "0.65"
     w.destroy()
 
 
@@ -910,6 +910,7 @@ def test_find_in_this_frame_shows_the_boxes_to_try_the_settings_without_adding_a
             pump(app)
         pump(app)
 
+    app.outlines.set(False)  # hides the areas' yellow outlines, not what was found
     tried("0.3")
     assert calls == [(bb.OBJECT_MODEL, 0.3, ("person",)), (app.info.height, app.info.width, 3)]
     assert [box for _, box in app.scan_boxes] == [(6, 16, 48, 48)]  # 1.2 times, around it
