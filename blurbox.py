@@ -3877,6 +3877,7 @@ class App:
         self.shown_time = None
         self.cancel_edit()
         self.areas, self.cur = [], None
+        self.undo = None  # the last step was on the other video
         self._refresh_areas()
         depth = "10-bit " if "10" in info.pix_fmt else "12-bit " if "12" in info.pix_fmt else ""
         hdr = " HDR" if info.color.get("-color_trc") in ("smpte2084", "arib-std-b67") else ""

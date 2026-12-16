@@ -1419,6 +1419,15 @@ def test_shift_click_selects_areas_delete_removes_them_and_ctrl_z_brings_them_ba
     assert len(app.areas) == 3
 
 
+def test_undo_never_brings_the_areas_of_one_video_onto_another(app, dialogs, media):
+    add_areas(app, [10, 40])
+    app.delete_all()
+    dialogs["discard"] = False  # open the next video without saving
+    assert app.open_video(str(media["mkv"]))
+    app.undo_last()
+    assert app.areas == []
+
+
 @pytest.mark.parametrize("open_window", [
     lambda app: bb.MergeWindow(app), lambda app: bb.AiSettingsWindow(app),
     lambda app: bb.FaceWindow(app, "objects"), lambda app: bb.ExportWindow(app)],
