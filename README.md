@@ -316,6 +316,8 @@ uv run pytest      # the test suite, about a minute and a half
 - `tools/make_detection_gif.py --detect faces|text|objects:KINDS|plates`
   remakes the demo GIFs above from their clips (its docstring says how to
   cut them).
+- `tools/remake_docs.py` runs both for the screenshot and the four GIFs, in
+  about 8 minutes, and says which files changed (`--only` for some of them).
 
 The tests are in `tests/`: `test_logic.py` (no ffmpeg), `test_media.py`
 (small videos made with ffmpeg), `test_app.py` (the window, through real Tk

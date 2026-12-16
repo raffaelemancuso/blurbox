@@ -468,3 +468,34 @@ def test_main_sends_subcommands_to_the_cli(monkeypatch, capsys):
         bb.main()
     out = capsys.readouterr().out
     assert e.value.code == 0 and "--look-for" in out and "--faces" in out
+
+
+def test_remake_docs_runs_each_tool_and_says_what_changed(tmp_path, monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location(
+        "remake_docs", Path(__file__).parents[1] / "tools" / "remake_docs.py")
+    rd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rd)
+    monkeypatch.setattr(rd, "ROOT", tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "screenshot.png").write_bytes(b"same")
+    ran = []
+
+    def run(cmd, cwd, timeout, check):  # the real tools take minutes on a hidden desktop
+        ran.append(cmd[1:])
+        if "faces" in cmd:
+            (tmp_path / "docs" / "face_detection.gif").write_bytes(b"new")
+        if "text" in cmd:
+            raise rd.subprocess.TimeoutExpired(cmd, timeout)
+        return rd.subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(rd.subprocess, "run", run)
+    assert rd.main(["--only", "screenshot", "faces", "text"]) == 1
+    assert ran == [["tools/make_screenshot.py"], ["tools/make_detection_gif.py", "--detect", "faces"],
+                   ["tools/make_detection_gif.py", "--detect", "text"]]
+    out = capsys.readouterr().out
+    assert "[2/3] faces" in out and "Changed: docs/face_detection.gif" in out
+    assert "Failed: text" in out
+    # All five by default, in order
+    ran.clear()
+    assert rd.main([]) == 1
+    assert [r[-1] for r in ran] == ["tools/make_screenshot.py", "faces", "text",
+                                    "objects:people,vehicles", "plates"]
