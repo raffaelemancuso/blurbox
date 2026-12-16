@@ -283,6 +283,18 @@ def test_render_mkv_keeps_tracks_and_chapters_in_mp4_and_mkv(media, tmp_path):
     assert chapters == 2
 
 
+def test_render_mkv_converts_mp4_subtitles_that_matroska_cannot_hold(media, tmp_path):
+    src = tmp_path / "subs.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(media["mp4"]), "-i",
+                    str(media["mkv"].with_name("subs.srt")), "-map", "0:v", "-map", "1:s",
+                    "-c:v", "copy", "-c:s", "mov_text", str(src)], check=True)
+    assert bb.probe(src).subtitles == ["mov_text"]
+    out = tmp_path / "out.mkv"
+    render(src, out, [Area(10, 10, 50, 50)])
+    by, _ = streams_by_type(out)
+    assert [s["codec_name"] for s in by["subtitle"]] == ["subrip"]
+
+
 def test_render_webm_converts_what_it_must(media, tmp_path):
     if not {"libvpx-vp9", "libopus"} <= bb.available_encoders():
         pytest.skip("needs libvpx-vp9 and libopus")

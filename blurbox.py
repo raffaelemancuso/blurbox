@@ -910,7 +910,8 @@ def plan_streams(info: VideoInfo, out: Path, crf: int,
     k = 0
     for i, codec in enumerate(info.subtitles):
         if ext == ".mkv":
-            target = "copy"
+            # Matroska has no mov_text (MP4's subtitles); srt is its text form
+            target = "srt" if codec == "mov_text" else "copy"
         elif codec in TEXT_SUBS:
             target = "webvtt" if ext == ".webm" else "mov_text"
         else:
