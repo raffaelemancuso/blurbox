@@ -5314,6 +5314,12 @@ def cli(argv: list[str]) -> int:
 
     project = a.command == "render" and a.input.suffix.lower() in PROJECT_SUFFIXES
     asks = not project
+    if project and (given := [o for o in ("look_for", "prompt", "faces", "text", "objects",
+                                           "plates", "effect", "box_size", "least_score", "every",
+                                           "at", "provider", "url", "model", "key")
+                              if getattr(a, o) not in (None, False)]):
+        parser.error("a project already has its areas: leave out "
+                     + ", ".join("--" + o.replace("_", "-") for o in given))
     if a.command == "render" and not project and not (a.look_for or a.prompt or here):
         parser.error("a video to render needs --look-for, --prompt, --faces, --text, "
                      "--objects or --plates; or give a project")

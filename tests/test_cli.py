@@ -342,6 +342,18 @@ def test_render_a_project(video, monkeypatch, capsys):
     assert "clip.mp4" in capsys.readouterr().err  # the video it misses
 
 
+def test_render_a_project_refuses_the_options_that_say_what_to_find(video, monkeypatch):
+    monkeypatch.setattr(bb, "run_ffmpeg", lambda cmd, *a, **k: (Path(cmd[-1]).write_bytes(b"x"), (0, ""))[1])
+    assert run("find", video) == 0
+    project = video.parent / "clip.blurbox"
+    for opt in (["--faces"], ["--look-for", "faces"], ["--prompt", "faces"], ["--text"],
+                ["--objects"], ["--plates"], ["--effect", "black"], ["--box-size", 2],
+                ["--least-score", 0.5], ["--every", 1], ["--at", 1], ["--provider", "other"],
+                ["--url", "http://x/v1"], ["--model", "m"], ["--key", "k"]):
+        assert run("render", project, *opt, "--force") == 2, opt
+    assert run("render", project, "--force") == 0
+
+
 def test_render_on_the_gpu(video, monkeypatch):
     cmds = []
     monkeypatch.setattr(bb, "gpu_encoder", lambda family, pix: "h264_nvenc")
