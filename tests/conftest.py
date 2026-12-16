@@ -39,6 +39,22 @@ def moving_frames(n: int = 25, fps: float = 10.0):
     return frames, truth
 
 
+def moving_video(path: Path) -> list[tuple]:
+    """The frames of moving_frames() as a lossless 10 fps video at `path`;
+    the square's true box at each."""
+    frames, truth = moving_frames()
+    with av.open(str(path), "w") as c:
+        s = c.add_stream("libx264", rate=10)
+        s.width, s.height, s.pix_fmt, s.options = 320, 240, "yuv444p", {"qp": "0"}
+        for _, img in frames:
+            for p in s.encode(av.VideoFrame.from_ndarray(img, format="gray").reformat(
+                    format="yuv444p")):
+                c.mux(p)
+        for p in s.encode():
+            c.mux(p)
+    return truth
+
+
 def ffprobe_json(path: Path) -> dict:
     res = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters",
                           "-of", "json", str(path)], capture_output=True, text=True, check=True)

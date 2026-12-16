@@ -1324,12 +1324,13 @@ def _apart(last: Rect, b: Rect, gaps: int, follow: bool) -> float:
 
 def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, duration: float,
                      width: int, height: int, follow: bool = True,
-                     moving: bool = False, patience: int = 1,
-                     grow: float = MARGIN) -> list[tuple]:
+                     moving: bool = False, patience: int = 1, grow: float = MARGIN,
+                     reach: int | None = None) -> list[tuple]:
     """Turn the boxes found at each sample time into fixed areas: a box joins
     the track whose last box it is nearest to, the nearest pairs first (with
-    `follow`: within a couple of box sizes, so a face that runs stays one
-    track; without: overlapping it), a track survives `patience` samples
+    `follow`: within LINK_DIST box sizes a step since that box, up to
+    `reach` steps, so a face that runs stays one track; without: overlapping
+    it), a track survives `patience` samples
     without its object (models miss things now and then) and ends at the
     next one in a row, and
     one that moves too far for a single rectangle is split; with `follow`
@@ -1352,7 +1353,8 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
     for t, boxes in sorted(samples):
         # Every track and box that can go together, the nearest pairs first
         pairs = sorted((d, i, j) for i, tr in enumerate(open_) for j, b in enumerate(boxes)
-                       if (d := _apart(tr["boxes"][-1], b, tr.get("missed", 0) + 1, follow))
+                       if (d := _apart(tr["boxes"][-1], b,
+                                       min(tr.get("missed", 0) + 1, reach or math.inf), follow))
                        < math.inf)
         match = {}  # track -> box
         for _, i, j in pairs:
@@ -1509,9 +1511,13 @@ def track_keys(frames, tracks: list[list[tuple]], fps: float, reach: float) -> l
                 if t < t1 - pad:
                     st["run"].append((t, cx, cy))
                     continue
-                # The next key: close the gap along the way since the last one
+                # The next key: close the gap along the way since the last one;
+                # one missed by more than its size means something else was
+                # followed (the background, as the camera turned): a straight line
                 kx, ky = center(keys[j + 1])
                 ex, ey = kx - cx, ky - cy
+                if math.hypot(ex, ey) > max(keys[j + 1][3], keys[j + 1][4]):
+                    st["run"] = []
                 for rt, rx, ry in st["run"]:
                     f = (rt - t0) / (t1 - t0) if t1 > t0 else 1.0
                     paths[i].append((rt, rx + ex * f, ry + ey * f))
@@ -1626,7 +1632,12 @@ FACE_SCORE = 0.6  # least score of a face, for YuNet
 YOLO_SCORE = 0.5  # and for YOLO
 YOLO_PX = 640  # the YOLO model's input: a square this wide, no other size
 TILE_OVERLAP = 96  # px, so a face on the edge of a tile is whole in the next
-FACE_PATIENCE = 0.5  # s a face may go unseen and still be the same area
+FACE_PATIENCE = 1.0  # s a face may go unseen (in profile, behind an arm) and stay one area
+FACE_SHARE = 90.0  # of the progress, for looking at the frames; then the faces missed
+# A face found goes on in its area within LINK_DIST box sizes a step since
+# its last box, up to the steps in FACE_REACH s: at 30 steps a second, a face
+# missed for a while could otherwise take over another far away
+FACE_REACH = 1 / 6
 FACE_SCALE = 1.2  # each face's box is made this many times as large, around its center
 
 
@@ -1736,8 +1747,9 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
                ) -> list[tuple[Rect, tuple[float, float], list]]:
     """Look for faces with face model `name` at every frame, up to FACE_RATE
     a second, each made `scale` times as large around its center, and turn
-    them into areas that move with them: (rect, time range, keys). A face unseen for up to FACE_PATIENCE s stays one area,
-    in a straight line across the gap. Returns nothing once `cancel` is set;
+    them into areas that move with them: (rect, time range, keys). A face
+    unseen for up to FACE_PATIENCE s stays one area, followed across the gap
+    by how it looked (track_keys). Returns nothing once `cancel` is set;
     `progress` gets the percentage done, and `found`, if given, the time and
     faces of each frame."""
     detect = face_finder(name)
@@ -1759,12 +1771,37 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
             samples.append((got[1], boxes))
             if found:
                 found(got[1], boxes)
-            progress((i + 1) / len(times) * 100)
+            progress((i + 1) / len(times) * FACE_SHARE)
     finally:
         reader.close()
-    progress(100.0)
     areas = merge_detections(samples, step, info.duration, info.width, info.height,
-                             moving=True, patience=round(FACE_PATIENCE / step), grow=0)
+                             moving=True, patience=round(FACE_PATIENCE / step), grow=0,
+                             reach=max(1, round(FACE_REACH / step)))
+    gaps = [(i, k) for i, (_, _, keys) in enumerate(areas)
+            for k in range(len(keys) - 1) if keys[k + 1][0] - keys[k][0] > 1.5 * step]
+    if gaps:
+        spans = []  # the times of the gaps, those that overlap joined
+        for a, b in sorted((areas[i][2][k][0], areas[i][2][k + 1][0]) for i, k in gaps):
+            if spans and a <= spans[-1][1]:
+                spans[-1][1] = max(spans[-1][1], b)
+            else:
+                spans.append([a, b])
+        total = sum(b - a for a, b in spans)
+
+        def frames():
+            done = 0.0
+            for a, b in spans:
+                yield from _gray_frames(video, info, a, b, cancel, lambda pct, d=done, n=b - a:
+                                        progress(FACE_SHARE + (100 - FACE_SHARE)
+                                                 * (d + n * pct / 100) / total))
+                done += b - a
+        tracked = track_keys(frames(), [areas[i][2][k:k + 2] for i, k in gaps], info.fps, 0.0)
+        if cancel.is_set():
+            return []
+        for (i, k), path in sorted(zip(gaps, tracked), reverse=True):  # the last first: k holds
+            rect, rng, keys = areas[i]
+            areas[i] = (rect, rng, keys[:k] + path + keys[k + 2:])
+    progress(100.0)
     return [(rect, rng, simplify_keys(keys, TRACK_TOL) if keys else [])
             for rect, rng, keys in areas]
 

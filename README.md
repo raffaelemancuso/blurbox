@@ -328,13 +328,15 @@ It looks at every frame, up to 30 a second (every second frame of a 60 fps
 video), with frames larger than 1080p scaled down to it (a 4K frame is
 looked at as 1920×1080), and YuNet also at a third of that size, for faces
 close to the camera. Each face becomes a moving area, on from the frame it
-is first seen to the last; a face unseen for up to half a second (a turn, a
-hand in front) stays the same area, in a straight line across the gap. The
-faces show on the frame as they are found, as in Find areas, and the status
-bar says how long is left. On a 24-second basketball video at 60 fps, YuNet
-took under a minute and covered every face in view, the 30-pixel faces on
-the bench too. A face lost for more than half a second starts a new area,
-so there can be many short areas.
+is first seen to the last. A face unseen for up to a second (a turn, a hand
+in front) stays the same area if it is found again near where it was, and is
+followed across the gap by how it looks, as Find areas follows moving areas
+(in a straight line if that loses it). The faces show on the frame as they
+are found, as in Find areas, and the status bar says how long is left. On a
+24-second basketball video at 60 fps, YuNet took about a minute and a half
+and covered every face in view, the 30-pixel faces on the bench too. A face
+lost for more than a second starts a new area, so there can be many short
+areas.
 
 Compared with [Finding areas with AI](#finding-areas-with-ai), it finds
 only faces, but looks at every frame instead of one every 0.5 s, so a face

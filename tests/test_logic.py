@@ -12,7 +12,7 @@ from PIL import Image
 
 import blurbox as bb
 from blurbox import Area, VideoInfo
-from conftest import moving_frames
+from conftest import moving_frames, moving_video
 
 ALL_ENCODERS = frozenset({"libx264", "libx265", "libsvtav1", "libvpx-vp9", "libopus",
                           "aac", "alac", "flac", "mov_text", "webvtt"})
@@ -501,6 +501,12 @@ def test_tracking_follows_an_object_and_keeps_only_the_keys_a_straight_line_need
     a = Area(keys=keys)
     for t, *box in truth:
         assert near(a.rect_at(t), box), t
+    # A key more than its size from where the object was followed to: what
+    # was followed was something else, so a straight line to it
+    frames, truth = moving_frames()
+    away = (truth[-1][0], truth[-1][1], truth[-1][2] - 40, 30, 30)
+    keys, = bb.track_keys(iter(frames), [[truth[0], away]], fps=10.0, reach=0.0)
+    assert keys == [truth[0], away]
     line = [(float(t), 10 * t, 0, 20, 20) for t in range(6)]
     assert bb.simplify_keys(line, 1) == [line[0], line[-1]]
     bent = line[:3] + [(3.0, 30, 9, 20, 20)] + line[4:]
@@ -704,8 +710,6 @@ def test_scan_video_without_tk_moves_the_progress_at_every_frame_answered(media,
 def test_scan_video_follows_and_tracks_moving_objects_as_the_settings_say(media, tmp_path,
                                                                           monkeypatch):
     import threading
-
-    import av
     info = bb.probe(media["mp4"])
     times = [0.0, 1.0, 2.0]
     monkeypatch.setattr(bb, "detect", lambda img, p, s: [(10 + 60 * len(seen), 10, 40, 40)]
@@ -725,17 +729,8 @@ def test_scan_video_follows_and_tracks_moving_objects_as_the_settings_say(media,
                                        times, 1.0, threading.Event(), lambda pct: None)
     assert len(keys) == 3 and rng == pytest.approx((0.0, 2.5))
     # Tracking moves an area between the frames asked about
-    frames, truth = moving_frames()
     video = tmp_path / "curve.mp4"
-    with av.open(str(video), "w") as c:
-        s = c.add_stream("libx264", rate=10)
-        s.width, s.height, s.pix_fmt, s.options = 320, 240, "yuv444p", {"qp": "0"}
-        for _, img in frames:
-            for p in s.encode(av.VideoFrame.from_ndarray(img, format="gray").reformat(
-                    format="yuv444p")):
-                c.mux(p)
-        for p in s.encode():
-            c.mux(p)
+    truth = moving_video(video)
     info = bb.probe(video)
     monkeypatch.setattr(bb, "detect", lambda img, p, s: next(asked))
     monkeypatch.setattr(bb, "LINK_DIST", 6)  # the frames asked about are far apart here
@@ -822,6 +817,47 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
     monkeypatch.setattr(bb, "face_finder", stopper)
     assert bb.find_faces(media["mp4"], info, "YuNet", cancel, done.append) == []
     assert len(seen) == 5
+
+
+@pytest.mark.media
+def test_find_faces_follows_a_face_it_misses_for_up_to_a_second(media, tmp_path, monkeypatch):
+    import threading
+    video = tmp_path / "curve.mp4"
+    truth = moving_video(video)  # 10 fps: every frame is looked at
+    seen = []
+
+    def finder(name):
+        def detect(bgr):
+            seen.append(1)
+            k = len(seen) - 1
+            return [] if 6 <= k <= 15 else [truth[k][1:]]  # in profile for a second
+        return detect
+    monkeypatch.setattr(bb, "face_finder", finder)
+    done = []
+    (_, _, keys), = bb.find_faces(video, bb.probe(video), "YuNet", threading.Event(),
+                                  done.append, scale=1.0)
+    assert done[-1] == 100 and len(seen) == 25
+
+    def center(r):
+        return r[0] + r[2] / 2, r[1] + r[3] / 2
+    for t, *box in truth[5:17]:  # along its curve, not straight across the gap
+        assert near(center(Area(keys=keys).rect_at(t)), center(box)), t
+
+    # Lost for 0.4 s at 30 frames a second: a face 3 box sizes on is the
+    # same, another 14 box sizes away is not
+    def found_again(far):
+        n = []
+
+        def detect(bgr):
+            n.append(1)
+            return [] if 30 <= len(n) <= 41 else [(10 + far * (len(n) > 41), 100, 20, 20)]
+        return lambda name: detect
+    info = bb.probe(media["mp4"])
+    for far, areas in ((60, 1), (280, 2)):
+        monkeypatch.setattr(bb, "face_finder", found_again(far))
+        found = bb.find_faces(media["mp4"], info, "YuNet", threading.Event(), done.append,
+                              scale=1.0)
+        assert len(found) == areas, far
 
 
 @pytest.mark.media
