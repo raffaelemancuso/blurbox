@@ -506,6 +506,17 @@ def test_merge_follows_a_face_that_runs_in_still_or_moving_areas():
     assert [a[2] for a in areas if not a[2]] == [[]]  # seen once: a still area
 
 
+def test_merge_of_a_long_track_takes_time_in_proportion_to_its_length():
+    import time
+    box = (100, 100, 50, 50)  # a face on screen for an hour, found every frame
+    samples = [(i / 30, [box]) for i in range(5000)]
+    start = time.perf_counter()
+    (rect, rng, keys), = bb.merge_detections(samples, 1 / 30, 5000 / 30, 640, 360,
+                                             moving=True, patience=3, grow=0)
+    assert time.perf_counter() - start < 1.5  # quadratic: 9 s
+    assert len(keys) == 5000 and rng[0] == 0.0
+
+
 def near(a, b, px=2) -> bool:
     return max(abs(p - q) for p, q in zip(a, b)) <= px
 
@@ -535,6 +546,35 @@ def test_tracking_follows_an_object_and_keeps_only_the_keys_a_straight_line_need
     assert bb.simplify_keys(line, 1) == [line[0], line[-1]]
     bent = line[:3] + [(3.0, 30, 9, 20, 20)] + line[4:]
     assert bb.simplify_keys(bent, 1) == [line[0], line[2], bent[3], line[4], line[5]]
+
+
+def test_simplifying_thousands_of_jittering_keys_keeps_the_same_keys_and_stays_quick():
+    import random
+    import time
+
+    def reference(keys, tol):  # Ramer-Douglas-Peucker, one key at a time
+        keep, todo = {0, len(keys) - 1}, [(0, len(keys) - 1)]
+        while todo:
+            a, b = todo.pop()
+            (ta, *pa), (tb, *pb) = keys[a], keys[b]
+            worst, at = tol, None
+            for m in range(a + 1, b):
+                f = (keys[m][0] - ta) / (tb - ta) if tb > ta else 0.0
+                d = max(abs(v - (p + (q - p) * f)) for v, p, q in zip(keys[m][1:], pa, pb))
+                if d > worst:
+                    worst, at = d, m
+            if at is not None:
+                keep.add(at)
+                todo += [(a, at), (at, b)]
+        return [keys[i] for i in sorted(keep)]
+    random.seed(1)
+    keys = [(i / 30, 500 + random.randint(-3, 3), 300 + random.randint(-3, 3), 80, 80)
+            for i in range(5000)]
+    start = time.perf_counter()
+    got = bb.simplify_keys(keys, 1)
+    elapsed = time.perf_counter() - start
+    assert got == reference(keys, 1)
+    assert elapsed < 0.5  # the loop over keys in Python: about 3 s
 
 
 def test_tracking_a_close_up_stays_quick():

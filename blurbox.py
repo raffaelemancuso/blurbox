@@ -1392,15 +1392,17 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
                 (done if tr["missed"] > patience else still_open).append(tr)
                 continue
             best = boxes[match[i]]
-            grown = tr["boxes"] + [best]
-            _, _, uw, uh = _union(grown)
+            if not moving:  # only a still area has to stay small; the union is quadratic over a track
+                grown = tr["boxes"] + [best]
+                _, _, uw, uh = _union(grown)
             if not moving and uw * uh > MAX_GROWTH * sum(b[2] * b[3] for b in grown) / len(grown):
                 done.append(tr)
                 still_open.append({"boxes": [tr["boxes"][-1], best], "times": [tr["last"], t],
                                    "first": tr["last"], "last": t} if follow else
                                   {"boxes": [best], "times": [t], "first": t, "last": t})
             else:
-                tr["boxes"], tr["last"], tr["missed"] = grown, t, 0
+                tr["boxes"].append(best)
+                tr["last"], tr["missed"] = t, 0
                 tr["times"].append(t)
                 still_open.append(tr)
         open_ = still_open + [{"boxes": [b], "times": [t], "first": t, "last": t}
@@ -1486,17 +1488,17 @@ class _Tracker:
 def simplify_keys(keys: list[tuple], tol: float) -> list[tuple]:
     """The keys without those a straight line between their neighbours
     passes within `tol` px of (Ramer-Douglas-Peucker); the first and last stay."""
+    k = np.asarray(keys, float)
     keep, todo = {0, len(keys) - 1}, [(0, len(keys) - 1)]
     while todo:
         a, b = todo.pop()
-        (ta, *pa), (tb, *pb) = keys[a], keys[b]
-        worst, at = tol, None
-        for m in range(a + 1, b):
-            f = (keys[m][0] - ta) / (tb - ta) if tb > ta else 0.0
-            d = max(abs(v - (p + (q - p) * f)) for v, p, q in zip(keys[m][1:], pa, pb))
-            if d > worst:
-                worst, at = d, m
-        if at is not None:
+        if b - a < 2:
+            continue
+        ta, tb = k[a, 0], k[b, 0]
+        f = (k[a + 1:b, 0] - ta) / (tb - ta) if tb > ta else np.zeros(b - a - 1)
+        d = np.abs(k[a + 1:b, 1:] - (k[a, 1:] + (k[b, 1:] - k[a, 1:]) * f[:, None])).max(axis=1)
+        at = a + 1 + int(d.argmax())  # the first of the worst, as the plain loop took
+        if d[at - a - 1] > tol:
             keep.add(at)
             todo += [(a, at), (at, b)]
     return [keys[i] for i in sorted(keep)]
@@ -2111,6 +2113,8 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
     areas = merge_detections(samples, step, info.duration, info.width, info.height,
                              moving=True, patience=round(FACE_PATIENCE / step), grow=0,
                              reach=max(1, round(FACE_REACH / step)))
+    if cancel.is_set():  # the merge can take a while on a long video
+        return []
     gaps = [(i, k) for i, (_, _, keys) in enumerate(areas)
             for k in range(len(keys) - 1) if keys[k + 1][0] - keys[k][0] > 1.5 * step]
     if gaps:
