@@ -907,19 +907,32 @@ def test_object_detection_covers_the_kinds_ticked_with_its_own_choices(app, dial
         ai.invoke(item)
         return next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
 
-    def ticked(w):
-        return {k: v.get() for k, v in w.kinds.items()}
+    def choose(w, *kinds):
+        """Click each of `kinds` in the list, on if off, off if on. Each click
+        lands elsewhere along its row: generated events all have the same
+        time, so two at one spot would make a double click."""
+        for n, k in enumerate(kinds):
+            i = bb.OBJECT_CLASSES.index(k)
+            w.kinds.see(i)
+            pump(app)
+            x, y, _, h = w.kinds.bbox(i)
+            x += 5 + 12 * (n % 2)
+            w.kinds.event_generate("<Button-1>", x=x, y=y + h // 2)
+            w.kinds.event_generate("<ButtonRelease-1>", x=x, y=y + h // 2)
+            pump(app)
     w = window()
     assert w.title() == "Object detection" and w.detector.get() == "YOLOX"
-    assert ticked(w) == {"people": True, "vehicles": False, "screens": False}
+    assert w.kinds.size() == 80 and w._chosen_kinds() == ("person",)
+    assert "Covers 1: person" in w.chosen.cget("text")
     assert (w.scale.get(), w.score.get(), w.mode.get(), w.gpu.get()) == (
         "1.2", "0.35", bb.MODES["blur"], False)
-    w.kinds["people"].set(False)
+    choose(w, "person")
+    assert w._chosen_kinds() == () and "None chosen" in w.chosen.cget("text")
     w._find()
     assert "at least one" in dialogs["errors"][-1]
     assert names == [] and w.winfo_exists()  # nothing started
-    w.kinds["vehicles"].set(True)
-    w.kinds["screens"].set(True)
+    choose(w, "car", "cell phone", "dog", "toothbrush", "toothbrush")
+    assert "Covers 3: car, dog, cell phone" in w.chosen.cget("text")
     w.mode.set(bb.MODES["pixelate"])
     w.scale.set("1.5")
     w.score.set("0.5")
@@ -928,11 +941,11 @@ def test_object_detection_covers_the_kinds_ticked_with_its_own_choices(app, dial
     end = time.time() + 20
     while app.scan_cancel is not None and time.time() < end:
         pump(app)
-    assert names == [("YOLOX", 0.5, True, ("vehicles", "screens"))] and not w.winfo_exists()
+    assert names == [("YOLOX", 0.5, True, ("car", "dog", "cell phone"))] and not w.winfo_exists()
     a, = app.areas
     assert a.mode == "pixelate" and a.rect_at(1.0) == (0, 18, 60, 15)  # the object times 1.5
     w = window()  # starts from the choices of the last search for objects
-    assert ticked(w) == {"people": False, "vehicles": True, "screens": True}
+    assert w._chosen_kinds() == ("car", "dog", "cell phone")
     assert (w.mode.get(), w.scale.get(), w.score.get(), w.gpu.get()) == (
         bb.MODES["pixelate"], "1.5", "0.5", True)
     w.destroy()
@@ -1239,6 +1252,23 @@ def test_shift_click_selects_areas_delete_removes_them_and_ctrl_z_brings_them_ba
     assert app.areas == [] and app.cur is None and app.area_list.size() == 0
     app.undo_last()
     assert len(app.areas) == 3
+
+
+@pytest.mark.parametrize("open_window", [
+    lambda app: bb.MergeWindow(app), lambda app: bb.AiSettingsWindow(app),
+    lambda app: bb.FaceWindow(app, "objects")], ids=["merge", "llm_settings", "objects"])
+def test_a_window_opens_over_the_middle_of_the_main_window(app, open_window):
+    # Not in the top left corner of the screen, where Windows puts a new window
+    app.root.geometry("900x700+150+100")
+    pump(app)
+    w = open_window(app)
+    pump(app, 0.2)
+    middle = (w.winfo_rootx() + w.winfo_width() // 2, w.winfo_rooty() + w.winfo_height() // 2)
+    main = (app.root.winfo_rootx() + app.root.winfo_width() // 2,
+            app.root.winfo_rooty() + app.root.winfo_height() // 2)
+    assert w.winfo_ismapped() and all(abs(a - b) <= 40 for a, b in zip(middle, main)), (
+        middle, main)
+    w.destroy()
 
 
 def test_merge_nearby_areas_shows_the_count_and_undoes(app, dialogs):

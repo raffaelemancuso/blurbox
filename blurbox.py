@@ -34,7 +34,7 @@ them (the video follows the edge) or its middle to move it. Update range
 "Show effect" (E) draws every area's effect on the frame as it will be
 rendered, so only the areas active at that time are covered.
 
-"Find with AI" (AI -> Find areas) asks a vision model what to cover: faces,
+"LLM search" (AI -> LLM search) asks a vision model what to cover: faces,
 number plates, personal data, or anything described in a prompt, in the
 current frame or in one frame every N s. Each object found becomes an
 ordinary area, active while the object is seen. Any OpenAI-compatible API
@@ -1075,7 +1075,7 @@ AI_BOX_X_FIRST = '"bbox_2d": [x1, y1, x2, y2]'
 AI_MAX_WORKERS = 16
 AI_DEFAULTS = {"provider": "Ollama (local)", "url": "http://localhost:11434/v1",
                "model": "qwen3-vl:4b-instruct", "key": "",
-               # Where Find areas starts; prompt "" stands for look_for's preset
+               # Where LLM search starts; prompt "" stands for look_for's preset
                "look_for": "Faces", "prompt": "", "frames": "video", "step": "0.5",
                "effect": "blur", "workers": str(AI_WORKERS), "follow": "on", "moving": "off",
                "track": "on"}
@@ -1116,7 +1116,7 @@ def config_dir() -> Path:
 
 
 def ai_settings_path() -> Path:
-    """The AI settings: provider, URL, model, key."""
+    """The LLM settings: provider, URL, model, key."""
     return config_dir() / "ai.json"
 
 
@@ -1128,8 +1128,8 @@ SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "outlines": True, "merge_sam
                      # AI > Text detection's
                      "text_effect": "blur", "text_box_size": 1.2, "text_score": 0.6,
                      "text_gpu": False,
-                     # AI > Object detection's; "object_kinds": those of OBJECT_KINDS ticked
-                     "object_kinds": ["people"], "object_effect": "blur",
+                     # AI > Object detection's; "object_kinds": those of OBJECT_CLASSES chosen
+                     "object_kinds": ["person"], "object_effect": "blur",
                      "object_box_size": 1.2, "object_score": 0.35, "object_gpu": False,
                      # AI > Plate detection's, on the CPU only
                      "plate_effect": "blur", "plate_box_size": 1.2, "plate_score": 0.4}
@@ -1689,9 +1689,31 @@ OBJECT_MODELS = {OBJECT_MODEL: (
      "78c368f74ce73ee28fc7a1be418a598c71b58b52/object_detection_yolox_2022nov.onnx"),
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063")}
 OBJECT_SCORE = 0.35  # the least score of an object, the model zoo's own
-# The kinds blurbox covers, each with its COCO classes: person; car,
-# motorcycle, bus, truck; tv (monitors too), laptop, cell phone
-OBJECT_KINDS = {"people": (0,), "vehicles": (2, 3, 5, 7), "screens": (62, 63, 67)}
+# COCO's 80 kinds of object, in the order of YOLOX's classes
+OBJECT_CLASSES = (
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush")
+# Groups of them, which --objects and the settings of blurbox 0.5 name:
+# whole people; cars, motorbikes, buses, trucks; TVs (monitors too),
+# laptops, phones
+OBJECT_KINDS = {"people": ("person",), "vehicles": ("car", "motorcycle", "bus", "truck"),
+                "screens": ("tv", "laptop", "cell phone")}
+
+
+def object_classes(names) -> tuple[str, ...]:
+    """The kinds of object `names` stand for (OBJECT_CLASSES' names or
+    OBJECT_KINDS' groups), in OBJECT_CLASSES' order; others left out."""
+    given = {c for n in names for c in OBJECT_KINDS.get(n, (n,))}
+    return tuple(c for c in OBJECT_CLASSES if c in given)
 # AI > Plate detection, with the same machinery: tinylens' number plate
 # detector, a D-FINE nano (Apache-2.0) trained on the plates in Open Images'
 # photos from all over the world (CC BY). On the CPU only: onnxruntime-
@@ -1796,10 +1818,10 @@ def _gpu_run(path: str, say):
 
 
 def face_finder(name: str, score: float | None = None, gpu: bool = False,
-                say=lambda note: None, kinds: tuple[str, ...] = ("people",)):
+                say=lambda note: None, kinds: tuple[str, ...] = ("person",)):
     """A function giving the faces (x, y, w, h) in a frame, a BGR array, as
     face model `name` sees them, the pieces of text if `name` is TEXT_MODEL,
-    the objects of `kinds` (OBJECT_KINDS) if OBJECT_MODEL, the number plates
+    the objects of `kinds` (as object_classes takes them) if OBJECT_MODEL, the number plates
     if PLATE_MODEL: those of at least `score` (by default the model's own,
     FACE_SCORES, TEXT_SCORE, OBJECT_SCORE or PLATE_SCORE). With `gpu`, on the
     graphics card if blurbox[gpu] finds one, else on the CPU, telling `say`
@@ -1861,7 +1883,7 @@ def face_finder(name: str, score: float | None = None, gpu: bool = False,
             def forward(blob):
                 net.setInput(blob)
                 return net.forward()
-        wanted = [c for k in kinds for c in OBJECT_KINDS[k]]
+        wanted = [OBJECT_CLASSES.index(c) for c in object_classes(kinds)]
         cells = []  # of each output row: its cell's column and row, and their size
         for s in (8, 16, 32):
             row, col = np.divmod(np.arange((YOLO_PX // s) ** 2), YOLO_PX // s)
@@ -2012,10 +2034,10 @@ def text_choices() -> tuple[str, float, float]:
 
 def object_choices() -> tuple[tuple[str, ...], str, float, float]:
     """Where AI > Object detection was left, each checked: the kinds of
-    object (in OBJECT_KINDS' order), the effect, the box size and the least
-    score."""
+    object (in OBJECT_CLASSES' order; blurbox 0.5's groups become theirs),
+    the effect, the box size and the least score."""
     s = load_settings()
-    return (tuple(k for k in OBJECT_KINDS if k in s["object_kinds"]) or ("people",),
+    return (object_classes(s["object_kinds"]) or ("person",),
             s["object_effect"] if s["object_effect"] in MODES else "blur",
             s["object_box_size"] if 1 <= s["object_box_size"] <= 3 else FACE_SCALE,
             s["object_score"] if 0 < s["object_score"] < 1 else OBJECT_SCORE)
@@ -2032,7 +2054,7 @@ def plate_choices() -> tuple[str, float, float]:
 
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
                found=None, scale: float = FACE_SCALE, score: float | None = None,
-               gpu: bool = False, say=lambda note: None, kinds: tuple[str, ...] = ("people",)
+               gpu: bool = False, say=lambda note: None, kinds: tuple[str, ...] = ("person",)
                ) -> list[tuple[Rect, tuple[float, float], list]]:
     """Look for faces of at least `score` (face_finder) with face model
     `name` at every frame, up to FACE_RATE a second, each made `scale` times
@@ -2405,7 +2427,19 @@ class Timeline(tk.Canvas):
         self.create_polygon(x - 5, 2, x + 5, 2, x, 8, fill=fg, tags="ph")
 
 
-class FfmpegWindow(tk.Toplevel):
+class Dialog(tk.Toplevel):
+    """A window of blurbox's own: hidden while it is built, then shown over
+    the middle of the main window (and on screen), instead of where the
+    system puts a new window, the top left corner of the screen on Windows."""
+
+    def __init__(self, master: tk.Misc):
+        super().__init__(master)
+        self.withdraw()
+        self.after_idle(lambda: self.winfo_exists() and self.tk.call(
+            "tk::PlaceWindow", self, "widget", master.winfo_toplevel()))
+
+
+class FfmpegWindow(Dialog):
     """What blurbox runs: the ffmpeg in use and its encoders, the decoder
     behind the preview, and the exact command Render would run for the
     current areas, ready to copy."""
@@ -2531,7 +2565,7 @@ class FfmpegWindow(tk.Toplevel):
         self.note.config(text="Copied.")
 
 
-class MergeWindow(tk.Toplevel):
+class MergeWindow(Dialog):
     """Area > Merge nearby areas: the distance, and what it would merge."""
 
     def __init__(self, app: "App"):
@@ -2622,9 +2656,9 @@ def grid_rows(body: tk.Widget):
     return row
 
 
-class ScanChoices(tk.Toplevel):
+class ScanChoices(Dialog):
     """What to look for, which frames and the effect: chosen for one scan in
-    Find areas, and as the defaults of every scan in AI settings."""
+    LLM search, and as the defaults of every scan in LLM settings."""
 
     def _scan_rows(self, body: tk.Widget, row, s: dict):
         self.preset = tk.StringVar(value=s["look_for"])
@@ -2692,7 +2726,7 @@ class ScanChoices(tk.Toplevel):
         self.prompt.insert("1.0", AI_PRESETS[self.preset.get()])
 
     def _scan_values(self) -> dict:
-        """The choices, as AI settings. Raises ValueError saying what is wrong."""
+        """The choices, as LLM settings. Raises ValueError saying what is wrong."""
         prompt = self.prompt.get("1.0", "end").strip()
         if not prompt:
             raise ValueError("Fill in the prompt.")
@@ -2711,13 +2745,13 @@ class ScanChoices(tk.Toplevel):
 
 
 class AiSettingsWindow(ScanChoices):
-    """AI > Settings: the model, and where Find areas starts. Kept per user
+    """AI > LLM settings: the model, and where LLM search starts. Kept per user
     in ai.json, and used by the command line too."""
 
     def __init__(self, app: "App", on_save=lambda: None):
         super().__init__(app.root)
         self.app, self.on_save = app, on_save
-        self.title("AI settings")
+        self.title("LLM settings")
         self.transient(app.root)
         s = load_ai_settings()
         self.provider = tk.StringVar(value=s["provider"])
@@ -2762,10 +2796,10 @@ class AiSettingsWindow(ScanChoices):
         row(None, speed, sticky="w")
         tb.ToolTip(self.speed_button, text="Asks the model about a few frames of the open "
                                            "video, with the settings as filled in here, and says "
-                                           "how long Find areas would take on the whole video")
+                                           "how long LLM search would take on the whole video")
 
         row(None, tb.Separator(body), column=0, columnspan=2, pady=8)
-        row(None, tb.Label(body, text="Find areas starts from these:", bootstyle="secondary"),
+        row(None, tb.Label(body, text="LLM search starts from these:", bootstyle="secondary"),
             column=0, columnspan=2, sticky="w")
         self._scan_rows(body, row, s)
 
@@ -2855,14 +2889,14 @@ class AiSettingsWindow(ScanChoices):
         try:
             save_ai_settings(self._settings())
         except (ValueError, OSError) as e:
-            messagebox.showerror("AI settings", str(e))
+            messagebox.showerror("LLM settings", str(e))
             return
         self.destroy()
         self.on_save()
 
     def _test_speed(self):
         """Time a few frames of the open video with the settings as filled in,
-        in the background, and say how long Find areas would take on it all."""
+        in the background, and say how long LLM search would take on it all."""
         video, info = self.app.video, self.app.info
         try:
             if not video:
@@ -2904,13 +2938,13 @@ class AiSettingsWindow(ScanChoices):
 
 
 class AiWindow(ScanChoices):
-    """Find areas with a vision model: what to look for, which frames and the
-    effect, starting from AI settings, which also hold the model."""
+    """LLM search with a vision model: what to look for, which frames and the
+    effect, starting from LLM settings, which also hold the model."""
 
     def __init__(self, app: "App"):
         super().__init__(app.root)
         self.app = app
-        self.title("Find areas with AI")
+        self.title("LLM search")
         self.transient(app.root)
         body = tb.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
@@ -2921,7 +2955,7 @@ class AiWindow(ScanChoices):
         model = tb.Frame(body)
         self.model_text = tb.Label(model, bootstyle="secondary", wraplength=360, justify="left")
         self.model_text.pack(side="left", fill="x", expand=True)
-        tb.Button(model, text="Settings…", bootstyle="secondary-outline",
+        tb.Button(model, text="LLM settings…", bootstyle="secondary-outline",
                   command=lambda: AiSettingsWindow(self.app, self._show_model)).pack(
             side="right", padx=(10, 0))
         row("Model", model)
@@ -2931,7 +2965,7 @@ class AiWindow(ScanChoices):
         row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
         tb.Button(buttons, text="Close", bootstyle="secondary",
                   command=self.destroy).pack(side="right")
-        tb.Button(buttons, text="Find areas", icon="stars", bootstyle="primary",
+        tb.Button(buttons, text="Search", icon="stars", bootstyle="primary",
                   command=self._find).pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda e: self.destroy())
 
@@ -2948,9 +2982,9 @@ class AiWindow(ScanChoices):
         try:
             choice = self._scan_values()
             if not (s["url"] and s["model"]):
-                raise ValueError("Choose a model in AI settings first.")
+                raise ValueError("Choose a model in LLM settings first.")
         except ValueError as e:
-            messagebox.showerror("Find areas", str(e))
+            messagebox.showerror("LLM search", str(e))
             return
         step = float(choice["step"]) if choice["frames"] == "video" else None
         self.destroy()
@@ -2958,20 +2992,16 @@ class AiWindow(ScanChoices):
                             choice["effect"])
 
 
-# The titles of FaceWindow, by what it looks for, and the kinds of object
-# it offers to cover
+# The titles of FaceWindow, by what it looks for
 DETECTION_TITLES = {"faces": "Face detection", "text": "Text detection",
                     "objects": "Object detection", "plates": "Plate detection"}
-KIND_TEXTS = {"people": "People, whole: not only the face",
-              "vehicles": "Vehicles: cars, motorbikes, buses, trucks",
-              "screens": "Screens: TVs and monitors, laptops, phones"}
 
 
-class FaceWindow(tk.Toplevel):
+class FaceWindow(Dialog):
     """AI > Face detection: every face, with a model on this PC that looks at
     every frame, becomes an area that moves with it; with `what` "text", AI >
     Text detection: every piece of writing, with TEXT_MODEL; with "objects",
-    AI > Object detection: every object of the kinds ticked, with
+    AI > Object detection: every object of the kinds chosen, with
     OBJECT_MODEL; with "plates", AI > Plate detection: every number plate,
     with PLATE_MODEL, on the CPU."""
 
@@ -3019,19 +3049,31 @@ class FaceWindow(tk.Toplevel):
             row("Model", tb.Label(body, text={
                 "text": "PP-OCRv3, from PaddleOCR: any writing, a sign as much as a name; "
                         "documents and screens best",
-                "objects": "YOLOX, from Megvii: it knows 80 kinds of object, and covers those "
-                           "ticked below",
+                "objects": "YOLOX, from Megvii: it knows COCO's 80 kinds of object, and covers "
+                           "those chosen below",
                 "plates": "tinylens, a D-FINE nano: number plates of any country, close up or "
                           "a few cars away; it runs on the CPU"}[what],
                                   wraplength=460, justify="left"), sticky="w")
-        # The kinds of object to cover, for objects
-        self.kinds = {k: tk.BooleanVar(value=k in kinds) for k in OBJECT_KINDS} if kinds else {}
-        if self.kinds:
-            ticks = tb.Frame(body)
-            for k, var in self.kinds.items():
-                tb.Checkbutton(ticks, text=KIND_TEXTS[k], variable=var).pack(anchor="w",
-                                                                                 pady=2)
-            row("Cover", ticks, sticky="w")
+        # The kinds of object to cover, for objects: any of COCO's 80, each
+        # clicked on or off in the list
+        self.kinds = None
+        if what == "objects":
+            pick = tb.Frame(body)
+            self.kinds = tb.Listbox(pick, selectmode="multiple", height=8, width=18,
+                                    exportselection=False, activestyle="none")
+            self.kinds.insert("end", *OBJECT_CLASSES)
+            for k in kinds:
+                self.kinds.selection_set(OBJECT_CLASSES.index(k))
+            self.kinds.see(OBJECT_CLASSES.index(kinds[0]))
+            bar = tb.Scrollbar(pick, command=self.kinds.yview)
+            self.kinds.config(yscrollcommand=bar.set)
+            self.kinds.pack(side="left", fill="y")
+            bar.pack(side="left", fill="y")
+            self.chosen = tb.Label(pick, wraplength=290, justify="left")
+            self.chosen.pack(side="left", anchor="n", padx=(10, 0))
+            self.kinds.bind("<<ListboxSelect>>", lambda e: self._show_kinds())
+            self._show_kinds()
+            row("Cover", pick, sticky="w")
         row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
                                   state="readonly", width=14), sticky="w")
         one = {"faces": "face", "text": "piece of text", "objects": "object",
@@ -3095,10 +3137,20 @@ class FaceWindow(tk.Toplevel):
         self.shown = self.detector.get()
         self.score.set(self.scores[self.shown])
 
+    def _chosen_kinds(self) -> tuple[str, ...]:
+        """The kinds of object chosen in the list, in its order."""
+        return tuple(OBJECT_CLASSES[i] for i in self.kinds.curselection())
+
+    def _show_kinds(self):
+        kinds = self._chosen_kinds()
+        self.chosen.config(text="Click a kind to choose it, again to leave it out.\n\n"
+                                + (f"Covers {len(kinds)}: {', '.join(kinds)}" if kinds
+                                   else "None chosen yet."))
+
     def _find(self):
-        kinds = tuple(k for k, var in self.kinds.items() if var.get())
-        if self.kinds and not kinds:
-            messagebox.showerror(self.title(), "Tick at least one kind of object to cover.")
+        kinds = self._chosen_kinds() if self.kinds is not None else ()
+        if self.kinds is not None and not kinds:
+            messagebox.showerror(self.title(), "Choose at least one kind of object to cover.")
             return
         try:
             scale = float(self.scale.get().replace(",", "."))
@@ -3250,8 +3302,8 @@ class App:
                 ("Open video", "film", self.choose_video, "Open a video to cover"),
                 ("Open project", "folder2-open", self.open_project, "Open a project (Ctrl+O)"),
                 ("Save", "save", self.save_project, "Save the project (Ctrl+S)"),
-                ("Find with AI", "stars", self.find_areas,
-                 "Let an AI model find faces, number plates or personal data and add areas")]:
+                ("LLM search", "stars", self.find_areas,
+                 "Ask a vision LLM to find faces, number plates or personal data and add areas")]:
             b = tb.Button(top, text=text, icon=icon, bootstyle="ghost", command=command)
             b.pack(side="left", padx=(0, 2))
             tb.ToolTip(b, text=tip)
@@ -3522,13 +3574,14 @@ class App:
         view.add_command(label="Actual size", accelerator="1", command=lambda: self.zoom_to(1.0))
         menu.add_cascade(label="View", menu=view)
         ai = tb.Menu(menu, tearoff=False)
-        ai.add_command(label="Find areas…", command=self.find_areas)
+        ai.add_command(label="LLM search…", command=self.find_areas)
+        ai.add_command(label="LLM settings…", command=lambda: AiSettingsWindow(self))
+        ai.add_separator()
         ai.add_command(label="Face detection…", command=self.face_detection)
         ai.add_command(label="Text detection…", command=lambda: self.face_detection("text"))
         ai.add_command(label="Object detection…",
                        command=lambda: self.face_detection("objects"))
         ai.add_command(label="Plate detection…", command=lambda: self.face_detection("plates"))
-        ai.add_command(label="Settings…", command=lambda: AiSettingsWindow(self))
         menu.add_cascade(label="AI", menu=ai)
         tools = tb.Menu(menu, tearoff=False)
         tools.add_command(label="ffmpeg…", command=self.show_ffmpeg)
@@ -4697,7 +4750,7 @@ class App:
 
     def find_areas(self):
         if not self.info:
-            messagebox.showerror("Find areas", "Open a video first.")
+            messagebox.showerror("LLM search", "Open a video first.")
         elif not self._refuse_while_working():
             AiWindow(self)
 
@@ -4723,7 +4776,7 @@ class App:
 
     def start_faces(self, name: str, mode: str, scale: float = FACE_SCALE,
                     score: float | None = None, gpu: bool = False, what: str = "faces",
-                    kinds: tuple[str, ...] = ("people",)):
+                    kinds: tuple[str, ...] = ("person",)):
         """Look for faces of at least `score` with face model `name` at every
         frame, or for text with TEXT_MODEL, for objects of `kinds` with
         OBJECT_MODEL, for plates with PLATE_MODEL, each box made `scale` times
@@ -4826,7 +4879,7 @@ def _progress(what: str):
 
 
 def _cli_settings(parser: argparse.ArgumentParser, a: argparse.Namespace) -> dict:
-    """The saved AI settings, changed by the options. Another provider than
+    """The saved LLM settings, changed by the options. Another provider than
     the saved one brings the URL, model and key last used with it, or its
     own defaults: never the saved provider's."""
     s = load_ai_settings()
@@ -4869,12 +4922,16 @@ def _cli_find(parser, a, video: Path, info: VideoInfo, s: dict) -> list[Area]:
 
 
 def _object_kinds(text: str) -> tuple[str, ...]:
-    """--objects' value: kinds of OBJECT_KINDS joined by commas, put in its order."""
-    given = {k.strip() for k in text.split(",")}
-    if not given <= set(OBJECT_KINDS):
-        raise argparse.ArgumentTypeError(f"give {', '.join(OBJECT_KINDS)}, or several joined "
-                                         "by commas")
-    return tuple(k for k in OBJECT_KINDS if k in given)
+    """--objects' value: names of OBJECT_CLASSES (cell_phone or "cell phone")
+    or groups of OBJECT_KINDS, joined by commas; the kinds of object they
+    stand for, in OBJECT_CLASSES' order."""
+    given = {k.strip().lower().replace("_", " ") for k in text.split(",")}
+    if bad := sorted(given - set(OBJECT_CLASSES) - set(OBJECT_KINDS)):
+        raise argparse.ArgumentTypeError(
+            f"no such kind of object: {', '.join(bad)}. Give COCO's names joined by commas, "
+            f"with _ for a space ({', '.join(c.replace(' ', '_') for c in OBJECT_CLASSES)}), "
+            f"or the groups {', '.join(OBJECT_KINDS)}")
+    return object_classes(given)
 
 
 def _cli_faces(a, video: Path, info: VideoInfo, what: str) -> list[Area]:
@@ -4901,7 +4958,7 @@ def _cli_faces(a, video: Path, info: VideoInfo, what: str) -> list[Area]:
         score = scores[name]
     where = (f"on the graphics card ({GPU_NAMES.get(rt, rt)})"
              if gpu and (rt := gpu_runtime()) else "on this PC")
-    _say(f"Looking for {' and '.join(kinds) or what} with {name} at every frame, {where}")
+    _say(f"Looking for {', '.join(kinds) or what} with {name} at every frame, {where}")
     found = find_faces(video, info, name, threading.Event(), _progress("Frames"),
                        scale=a.box_size or scale, score=a.least_score or score,
                        gpu=gpu, say=_say, kinds=kinds)
@@ -4945,7 +5002,7 @@ def cli(argv: list[str]) -> int:
     for p in (find, render):
         what = p.add_mutually_exclusive_group()
         what.add_argument("--look-for", choices=LOOK_FOR,
-                          help="what to cover (default: as in AI > Settings, at first faces)")
+                          help="what to cover (default: as in AI > LLM settings, at first faces)")
         what.add_argument("--prompt", help="what to cover, in your own words")
         # const True: argparse checks a string const against the choices
         what.add_argument("--faces", nargs="?", const=True, choices=FACES,
@@ -4958,9 +5015,10 @@ def cli(argv: list[str]) -> int:
         what.add_argument("--objects", nargs="?", const=True, type=_object_kinds,
                           metavar="KINDS",
                           help="cover the objects an object detector (YOLOX) finds on this PC, "
-                               "at every frame, with no AI model: people (whole), vehicles or "
-                               "screens, or several joined by commas (default: as in AI > "
-                               "Object detection, at first people)")
+                               "at every frame, with no AI model: any of COCO's 80 kinds of "
+                               "object joined by commas, as person,car,cell_phone, or the "
+                               "groups people, vehicles, screens (default: as in AI > Object "
+                               "detection, at first person)")
         what.add_argument("--plates", action="store_true",
                           help="cover the number plates a plate detector (tinylens) finds on "
                                "this PC, at every frame, with no AI model; on the CPU")
@@ -4977,16 +5035,16 @@ def cli(argv: list[str]) -> int:
         when = p.add_mutually_exclusive_group()
         when.add_argument("--every", type=float, metavar="S",
                           help="ask about one frame every S seconds "
-                               "(default: as in AI > Settings, at first 0.5)")
+                               "(default: as in AI > LLM settings, at first 0.5)")
         when.add_argument("--at", metavar="TIME",
                           help="ask about the frame at TIME only (s or m:ss); its areas stay on")
         p.add_argument("--effect", choices=list(MODES),
                        help="how the areas found are covered "
-                            "(default: as in AI > Settings, or in AI > Face detection with "
+                            "(default: as in AI > LLM settings, or in AI > Face detection with "
                             "--faces, Text detection with --text, Object detection with "
                             "--objects, Plate detection with --plates; at first blur)")
         p.add_argument("--provider", choices=CLI_PROVIDERS,
-                       help="where the model runs (default: as in AI > Settings)")
+                       help="where the model runs (default: as in AI > LLM settings)")
         p.add_argument("--url", help="the API URL, for --provider other")
         p.add_argument("--model", help="the model's name")
         p.add_argument("--key", help="the API key (default: the one saved for the provider)")

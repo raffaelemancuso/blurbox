@@ -17,7 +17,7 @@ empty folder, not yours: the images show the defaults, never your API key.
 Usage:
     uv run python tools/make_screenshot.py [--dialogs DIR]
 
---dialogs DIR also saves AI > Settings, AI > Find areas and Area > Merge
+--dialogs DIR also saves AI > LLM settings, AI > LLM search and Area > Merge
 nearby areas, opened over the same three areas, as ai_settings.png,
 find_areas.png and merge_nearby.png in DIR.
 """
@@ -95,7 +95,7 @@ def save(image: Image.Image, path: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dialogs", type=Path, metavar="DIR",
-                        help="also save the AI settings, Find areas and Merge nearby "
+                        help="also save the LLM settings, LLM search and Merge nearby "
                              "areas windows as images in DIR")
     args = parser.parse_args()
     if not CLIP.is_file():

@@ -168,21 +168,26 @@ def test_find_objects_of_the_kinds_chosen_with_the_saved_choices_or_the_options(
     def area():
         [a] = bb.read_project(project)[1]
         return a.mode, (a.x, a.y, a.w, a.h)
-    assert run("find", video, "--objects") == 0  # at first people, blur, 1.2 times, 0.35
-    assert used == [("YOLOX", 0.35, False, ("people",))] and asked == []
+    assert run("find", video, "--objects") == 0  # at first person, blur, 1.2 times, 0.35
+    assert used == [("YOLOX", 0.35, False, ("person",))] and asked == []
     assert area() == ("blur", (96, 98, 48, 24))
-    # The choices AI > Object detection saved, not Text detection's
+    # The choices AI > Object detection saved, not Text detection's; blurbox
+    # 0.5's groups stand for their kinds of object
     bb.save_settings({**bb.load_settings(), "object_kinds": ["screens", "vehicles"],
                       "object_effect": "black", "object_box_size": 1.5, "object_score": 0.4,
                       "text_effect": "pixelate", "text_box_size": 2.0})
     assert run("find", video, "--objects", "--force") == 0
-    assert used[-1] == ("YOLOX", 0.4, False, ("vehicles", "screens"))
+    assert used[-1] == ("YOLOX", 0.4, False, ("car", "motorcycle", "bus", "truck", "tv",
+                                              "laptop", "cell phone"))
     assert area() == ("black", (90, 95, 60, 30))
     # The options
     assert run("find", video, "--objects", "screens,people", "--box-size", "2",
                "--least-score", "0.5", "--effect", "pixelate", "--gpu", "--force") == 0
-    assert used[-1] == ("YOLOX", 0.5, True, ("people", "screens"))
+    assert used[-1] == ("YOLOX", 0.5, True, ("person", "tv", "laptop", "cell phone"))
     assert area() == ("pixelate", (80, 90, 80, 40))
+    # Any of COCO's 80, with _ or a space in a name of two words, any case
+    assert run("find", video, "--objects", "Cell_phone,dog,traffic light", "--force") == 0
+    assert used[-1][3] == ("traffic light", "dog", "cell phone")
     assert run("find", video, "--objects", "people,cats", "--force") == 2  # no such kind
     assert run("find", video, "--objects", "--text", "--force") == 2  # one or the other
     assert run("find", video, "--objects", "--every", "1", "--force") == 2  # every frame already
@@ -424,17 +429,18 @@ def test_bench_detection_times_each_detection_on_the_cpu_and_the_card(video, tmp
     assert fetched == ["YuNet", "PP-OCRv3", "YOLOX"]
     assert used == [("YuNet", False, ()), ("YuNet", True, ()),
                     ("PP-OCRv3", False, ()), ("PP-OCRv3", True, ()),
-                    ("YOLOX", False, ("people", "screens")), ("YOLOX", True, ("people", "screens"))]
+                    ("YOLOX", False, ("person", "tv", "laptop", "cell phone")), ("YOLOX", True, ("person", "tv", "laptop", "cell phone"))]
     # The projects, for face_stats.py to compare; none where nothing was found
     assert sorted(p.name for p in out.iterdir()) == [
         "clip_faces_yunet_cpu.blurbox", "clip_faces_yunet_gpu.blurbox",
-        "clip_objects_people_screens_cpu.blurbox", "clip_objects_people_screens_gpu.blurbox"]
+        "clip_objects_person_tv_laptop_cell_phone_cpu.blurbox",
+        "clip_objects_person_tv_laptop_cell_phone_gpu.blurbox"]
     rows = capsys.readouterr().out.splitlines()
     assert rows[0].split() == ["video", "detection", "CPU", "s", "card", "s", "speed-up",
                                "areas", "CPU", "areas", "card"]
     assert rows[1].split()[:2] == ["clip.mp4", "faces:yunet"] and rows[1].split()[-2:] == ["1", "1"]
     assert rows[2].split()[:2] == ["clip.mp4", "text"] and rows[2].split()[-2:] == ["0", "0"]
-    assert rows[3].split()[1] == "objects:people,screens"
+    assert rows[3].split()[1] == "objects:person,tv,laptop,cell_phone"
     # Without a graphics card runtime: the CPU only
     monkeypatch.setattr(bb, "gpu_runtime", lambda: None)
     used.clear()

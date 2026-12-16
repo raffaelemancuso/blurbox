@@ -34,7 +34,7 @@ def detection(text: str) -> tuple[str, list[str], str]:
     """--detect's WHAT[:VALUE]: its label, `blurbox find`'s options, the model."""
     what, _, value = text.partition(":")
     if what == "objects":
-        kinds = ",".join(bb._object_kinds(value)) if value else ""
+        kinds = ",".join(k.replace(" ", "_") for k in bb._object_kinds(value)) if value else ""
         return (f"objects:{kinds}" if kinds else "objects", ["--objects", *[kinds] * bool(kinds)],
                 bb.OBJECT_MODEL)
     if what in ("text", "plates") and not value:
