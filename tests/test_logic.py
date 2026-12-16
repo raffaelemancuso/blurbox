@@ -798,6 +798,100 @@ def test_scan_video_follows_moving_objects_as_the_settings_say(media, monkeypatc
     assert len(keys) == 3 and rng == pytest.approx((0.0, 2.5))
 
 
+def test_a_track_lasts_through_as_many_misses_as_its_patience():
+    # A face detector at every frame loses a face for a few frames (a turn,
+    # a hand in front): the face stays one area, moving across the gap
+    samples = [(0.0, [(100, 100, 40, 40)]), (0.1, []), (0.2, []), (0.3, []),
+               (0.4, [(110, 100, 40, 40)])]
+    (rect, rng, keys), = bb.merge_detections(samples, 0.1, 1.0, 640, 480, moving=True,
+                                             patience=3)
+    assert rng == pytest.approx((0.0, 0.45)) and [k[0] for k in keys] == [0.0, 0.4]
+    assert len(bb.merge_detections(samples, 0.1, 1.0, 640, 480, moving=True)) == 2
+
+
+def test_faces_are_looked_for_at_up_to_30_frames_a_second():
+    assert bb.face_step(30) == pytest.approx(1 / 30)
+    assert bb.face_step(25) == pytest.approx(1 / 25)
+    assert bb.face_step(59.94) == pytest.approx(2 / 59.94)
+    assert bb.face_step(120) == pytest.approx(4 / 120)
+
+
+def test_tiles_cover_the_frame_and_overlap():
+    assert bb.tile_starts(500, 640) == [0]
+    starts = bb.tile_starts(1920, 640)
+    assert starts[0] == 0 and starts[-1] == 1920 - 640
+    assert all(0 < b - a <= 640 - bb.TILE_OVERLAP for a, b in zip(starts, starts[1:]))
+
+
+@pytest.mark.media
+def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypatch):
+    import threading
+    seen = []
+
+    def finder(name):
+        assert name == "YuNet"
+
+        def detect(bgr):
+            seen.append(bgr.shape)
+            return [(10 + len(seen), 20, 40, 40)]  # a face going right, a px a frame
+        return detect
+    monkeypatch.setattr(bb, "face_finder", finder)
+    info = bb.probe(media["mp4"])
+    done, live = [], []
+    (rect, rng, keys), = bb.find_faces(media["mp4"], info, "YuNet", threading.Event(),
+                                       done.append, lambda t, boxes: live.append(boxes))
+    assert seen == [(240, 320, 3)] * 90 and len(live) == 90  # 30 fps: every frame
+    assert done[-1] == 100 and rng == pytest.approx((0.0, 3.0), abs=0.02)
+    assert len(keys) == 2  # a straight line needs only its ends
+    assert Area(keys=keys).rect_at(1.5)[0] == pytest.approx(10 + 46 - 4, abs=1)  # less the margin
+
+    cancel, seen = threading.Event(), []
+
+    def stopper(name):
+        def detect(bgr):
+            seen.append(1)
+            if len(seen) == 5:
+                cancel.set()
+            return []
+        return detect
+    monkeypatch.setattr(bb, "face_finder", stopper)
+    assert bb.find_faces(media["mp4"], info, "YuNet", cancel, done.append) == []
+    assert len(seen) == 5
+
+
+@pytest.mark.media
+def test_frame_reader_gives_upright_bgr_frames(media):
+    import numpy as np
+    info = bb.probe(media["rot"])
+    reader = bb.FrameReader(media["rot"], info)
+    try:
+        bgr, t = reader.bgr(1.0)
+        img, _ = reader.get(1.0)
+    finally:
+        reader.close()
+    assert bgr.shape == (img.height, img.width, 3) == (320, 240, 3)
+    assert np.abs(bgr[..., ::-1].astype(int) - np.asarray(img).astype(int)).mean() < 1
+
+
+def test_a_face_model_is_downloaded_once_and_checked(tmp_path, monkeypatch):
+    import hashlib
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    src = tmp_path / "src.onnx"
+    src.write_bytes(b"model")
+    monkeypatch.setitem(bb.FACE_MODELS, "Test", ("test.onnx", src.as_uri(),
+                                                 hashlib.sha256(b"model").hexdigest()))
+    path = bb.face_model("Test")
+    assert path == bb.config_dir() / "models" / "test.onnx" and path.read_bytes() == b"model"
+    src.unlink()
+    assert bb.face_model("Test") == path  # kept: not downloaded again
+    path.unlink()
+    src.write_bytes(b"something else")
+    with pytest.raises(ValueError, match="SHA-256"):
+        bb.face_model("Test")
+    assert list(path.parent.iterdir()) == []  # nothing half-checked is left
+
+
 def test_run_ffmpeg_ends_at_100_only_when_the_render_succeeds():
     """ffmpeg's last report can stop short of the duration (98% with
     Ubuntu's ffmpeg 6.1): a finished render still shows 100%."""

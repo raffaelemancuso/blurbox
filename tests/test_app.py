@@ -776,6 +776,36 @@ def test_scan_shows_each_frames_boxes_as_they_come(app, monkeypatch):
     assert not app.canvas.find_withtag("scanbox") and len(app.areas) == 1
 
 
+def test_face_detection_finds_faces_with_the_detector_chosen(app, monkeypatch):
+    names = []
+
+    def finder(name):
+        names.append(name)
+        return lambda bgr: [(10, 20, 40, 40)]
+    monkeypatch.setattr(bb, "face_finder", finder)
+    bar = app.root.nametowidget(app.root["menu"])
+    ai = app.root.nametowidget(bar.entrycget(
+        next(i for i in range(bar.index("end") + 1) if bar.entrycget(i, "label") == "AI"),
+        "menu"))
+    item = next(i for i in range(ai.index("end") + 1)
+                if ai.type(i) == "command" and ai.entrycget(i, "label") == "Face detection…")
+    ai.invoke(item)
+    w = next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
+    assert w.detector.get() == "YuNet" and "recommended" in w.choice_texts["YuNet"]
+    assert list(w.choice_texts) == list(bb.FACE_MODELS)
+    w.detector.set("YOLOv9t-face")
+    w.mode.set(bb.MODES["pixelate"])
+    w._find()
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    assert names == ["YOLOv9t-face"] and not w.winfo_exists()
+    a, = app.areas
+    assert a.mode == "pixelate" and a.ranges == [pytest.approx((0.0, 3.0), abs=0.02)]
+    assert a.rect_at(1.0) == (6, 16, 48, 48)  # the face plus a margin, all along
+    assert "1 area" in app.status.get()
+
+
 def test_find_areas_starts_from_the_ai_settings(app):
     bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates",
                          "frames": "frame", "step": "2", "effect": "pixelate", "follow": "off"})

@@ -1,9 +1,10 @@
 # <img src="https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/logo.png" alt="" width="48" height="48"> blurbox
 
 A small desktop tool to hide parts of a video, such as faces, number plates
-or personal data. Let an AI model find them for you
-([Finding areas with AI](#finding-areas-with-ai)), or draw the rectangles
-yourself. Then cover each area with a black box, a blur or pixelation, all
+or personal data. Let a face detector on your PC find every face
+([Face detection](#face-detection)), let an AI model find anything you
+describe ([Finding areas with AI](#finding-areas-with-ai)), or draw the
+rectangles yourself. Then cover each area with a black box, a blur or pixelation, all
 the time or only during chosen time ranges. It is a GUI around ffmpeg and
 runs on Windows and Linux, as a [ready-made program](#download) or a Python
 package, in its window or from the [command line](#command-line).
@@ -289,6 +290,45 @@ on the command line does the same. With the key field empty, the provider's usua
 environment variable is used, and only with the provider's own URL:
 `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `OPENROUTER_API_KEY`, `MISTRAL_API_KEY` or `GROQ_API_KEY`.
+
+## Face detection
+
+**AI → Face detection…** finds every face with a face detector that runs on
+this PC, with no vision model or server, and adds an area that moves with
+each face:
+
+- **Model**: **YuNet** (recommended) is fast: about 0.05 s a frame at 1080p
+  on a laptop CPU. It finds faces from about 10 pixels wide to close-ups,
+  and now and then takes the back of a head for a face. **YOLOv9t-face** is
+  about 8 times slower, since it also looks at the frame in 640-pixel tiles
+  so as not to miss small faces, and takes fewer backs of heads for faces.
+- **Effect**: blur by default (the effect set in AI → Settings).
+
+It looks at every frame, up to 30 a second (every second frame of a 60 fps
+video), with frames larger than 1080p scaled down to it (a 4K frame is
+looked at as 1920×1080), and YuNet also at a third of that size, for faces
+close to the camera. Each face becomes a moving area, on from the frame it
+is first seen to the last; a face unseen for up to half a second (a turn, a
+hand in front) stays the same area, in a straight line across the gap. The
+faces show on the frame as they are found, as in Find areas, and the status
+bar says how long is left. On a 24-second basketball video at 60 fps, YuNet
+took under a minute and covered every face in view, the 30-pixel faces on
+the bench too. A face lost for more than half a second starts a new area,
+so there can be many short areas.
+
+Compared with [Finding areas with AI](#finding-areas-with-ai), it finds
+only faces, but looks at every frame instead of one every 0.5 s, so a face
+that moves fast stays covered, and no frame leaves the PC. The detectors run
+on the CPU: the OpenCV that blurbox installs (`opencv-python-headless`) has
+no GPU support.
+
+The first time, blurbox downloads the model into the settings folder
+(`%APPDATA%\blurbox\models` on Windows, `~/.config/blurbox/models` on Linux)
+and checks it against its SHA-256: YuNet, 0.2 MB, from
+[OpenCV on Hugging Face](https://huggingface.co/opencv/face_detection_yunet),
+and YOLOv9t-face, 7 MB, from
+[lindevs/yolov9-face](https://github.com/lindevs/yolov9-face), both under
+the MIT license.
 
 ## Command line
 

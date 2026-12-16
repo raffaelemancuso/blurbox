@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["av>=18", "darkdetect>=0.8", "numpy>=2", "pillow>=10", "tkinterdnd2>=0.7",
-#                 "ttkbootstrap>=2.2.3"]
+# dependencies = ["av>=18", "darkdetect>=0.8", "numpy>=2", "opencv-python-headless>=5.1",
+#                 "pillow>=10", "tkinterdnd2>=0.7", "ttkbootstrap>=2.2.3"]
 # ///
 """Cover fixed areas of a video with a black box, a blur or pixelation, each
 all the time or only during chosen time ranges. GUI wrapper around
@@ -40,6 +40,10 @@ current frame or in one frame every N s. Each object found becomes an
 ordinary area, active while the object is seen. Any OpenAI-compatible API
 works: Ollama or LM Studio on this PC, or a cloud provider.
 
+"Face detection" (AI -> Face detection) finds every face with a face
+detector on this PC (YuNet or YOLOv9t-face), at every frame, and adds an
+area that moves with each face.
+
 The render keeps the source's codec family (H.264, HEVC, VP9, AV1), bit
 depth and colour metadata (HDR included), all audio tracks, subtitles and
 chapters, converting whatever the chosen container cannot hold.
@@ -53,6 +57,7 @@ import argparse
 import base64
 import copy
 import functools
+import hashlib
 import io
 import json
 import math
@@ -1305,12 +1310,13 @@ def _apart(last: Rect, b: Rect, gaps: int, follow: bool) -> float:
 
 def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, duration: float,
                      width: int, height: int, follow: bool = True,
-                     moving: bool = False) -> list[tuple]:
+                     moving: bool = False, patience: int = 1) -> list[tuple]:
     """Turn the boxes found at each sample time into fixed areas: a box joins
     the track whose last box it is nearest to, the nearest pairs first (with
     `follow`: within a couple of box sizes, so a face that runs stays one
-    track; without: overlapping it), a track survives one sample without its object
-    (models miss things now and then) and ends at the second in a row, and
+    track; without: overlapping it), a track survives `patience` samples
+    without its object (models miss things now and then) and ends at the
+    next one in a row, and
     one that moves too far for a single rectangle is split; with `follow`
     the next piece starts at the last box of the one before, so the object
     is covered on its way between them. Each area covers its track's boxes
@@ -1340,7 +1346,7 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
         for i, tr in enumerate(open_):
             if i not in match:
                 tr["missed"] = tr.get("missed", 0) + 1
-                (done if tr["missed"] > 1 else still_open).append(tr)
+                (done if tr["missed"] > patience else still_open).append(tr)
                 continue
             best = boxes[match[i]]
             grown = tr["boxes"] + [best]
@@ -1585,6 +1591,163 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
     return [(a[0], None if step is None else a[1], a[2] if moving else []) for a in areas]
 
 
+# Face detection: a model on this PC, at every frame ----------------------------
+
+# Name -> (file, where it is downloaded from on first use, its SHA-256); both MIT
+FACE_MODELS = {
+    "YuNet": ("face_detection_yunet_2023mar.onnx",
+              "https://huggingface.co/opencv/face_detection_yunet/resolve/main/"
+              "face_detection_yunet_2023mar.onnx",
+              "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+    "YOLOv9t-face": ("yolov9t-face-lindevs.onnx",
+                     "https://github.com/lindevs/yolov9-face/releases/download/1.0.0/"
+                     "yolov9t-face-lindevs.onnx",
+                     "7766f85cecd7045a1b64cf3a89d94819c62cc5ff24b782b86bb0dec4f9e31964"),
+}
+FACE_RATE = 30  # frames looked at a second, at most
+FACE_PX = 1920  # longest side a frame is looked at with: a 4K frame at 1080p
+FACE_SCORE = 0.6  # least score of a face, for YuNet
+YOLO_SCORE = 0.5  # and for YOLO
+YOLO_PX = 640  # the YOLO model's input: a square this wide, no other size
+TILE_OVERLAP = 96  # px, so a face on the edge of a tile is whole in the next
+FACE_PATIENCE = 0.5  # s a face may go unseen and still be the same area
+
+
+def face_step(fps: float) -> float:
+    """The time between the frames looked at: every frame, or every second,
+    third... so as to look at no more than about FACE_RATE a second."""
+    return max(1, round(fps / FACE_RATE)) / fps
+
+
+def tile_starts(n: int, tile: int) -> list[int]:
+    """Where tiles `tile` px long start, to cover `n` px overlapping by at
+    least TILE_OVERLAP."""
+    if n <= tile:
+        return [0]
+    k = math.ceil((n - tile) / (tile - TILE_OVERLAP)) + 1
+    return [round(i * (n - tile) / (k - 1)) for i in range(k)]
+
+
+def face_model(name: str) -> Path:
+    """The file of face model `name`: the copy kept in the settings folder,
+    downloaded the first time and checked against its SHA-256."""
+    file, url, sha = FACE_MODELS[name]
+    path = config_dir() / "models" / file
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as f:
+            shutil.copyfileobj(r, f)
+        if hashlib.sha256(part.read_bytes()).hexdigest() != sha:
+            raise ValueError(f"The {name} model downloaded from {url} is not the one expected "
+                             "(its SHA-256 differs): try again later.")
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+    return path
+
+
+def face_finder(name: str):
+    """A function giving the faces (x, y, w, h) in a frame, a BGR array, as
+    face model `name` sees them."""
+    import cv2  # only here: nothing else needs OpenCV, which takes a while to load
+    path = str(face_model(name))
+
+    def scaled(bgr, f):
+        h, w = bgr.shape[:2]
+        return bgr if f == 1 else cv2.resize(bgr, (max(1, round(w * f)), max(1, round(h * f))),
+                                             interpolation=cv2.INTER_AREA)
+
+    if name == "YuNet":
+        net = cv2.FaceDetectorYN.create(path, "", (320, 320), FACE_SCORE, 0.3, 5000)
+
+        def find(bgr):
+            # YuNet knows faces of about 10 to 300 px: a second look at a
+            # third of the size finds the larger ones
+            f = min(1.0, FACE_PX / max(bgr.shape[:2]))
+            boxes = []
+            for g in (f, f / 3):
+                img = scaled(bgr, g)
+                net.setInputSize((img.shape[1], img.shape[0]))
+                faces = net.detect(img)[1]
+                for b in ([] if faces is None else
+                          [tuple(round(v / g) for v in row[:4]) for row in faces]):
+                    if b[2] > 0 and b[3] > 0 and all(_iou(b, o) < 0.3 for o in boxes):
+                        boxes.append(b)
+            return boxes
+    else:
+        net = cv2.dnn.readNetFromONNX(path)
+
+        def look(img) -> list[tuple]:
+            """(x, y, w, h, score) of each face in `img`, letterboxed into the model's square."""
+            h, w = img.shape[:2]
+            side = max(h, w)
+            square = np.zeros((side, side, 3), np.uint8)
+            square[:h, :w] = img
+            net.setInput(cv2.dnn.blobFromImage(square, 1 / 255, (YOLO_PX, YOLO_PX), swapRB=True))
+            out = net.forward()[0].T  # a row a guess: center x, center y, w, h, score
+            k = side / YOLO_PX
+            return [((cx - bw / 2) * k, (cy - bh / 2) * k, bw * k, bh * k, score)
+                    for cx, cy, bw, bh, score in out[out[:, 4] >= YOLO_SCORE]]
+
+        def find(bgr):
+            # The model sees a 640 px square, where a small face is lost: so
+            # it looks at tiles of the frame at full size too
+            f = min(1.0, FACE_PX / max(bgr.shape[:2]))
+            img = scaled(bgr, f)
+            h, w = img.shape[:2]
+            found = look(img)
+            if max(h, w) > YOLO_PX:
+                for y0 in tile_starts(h, YOLO_PX):
+                    for x0 in tile_starts(w, YOLO_PX):
+                        found += [(x + x0, y + y0, bw, bh, s) for x, y, bw, bh, s
+                                  in look(img[y0:y0 + YOLO_PX, x0:x0 + YOLO_PX])]
+            boxes = [[float(v) for v in c[:4]] for c in found]
+            keep = cv2.dnn.NMSBoxes(boxes, [float(c[4]) for c in found], YOLO_SCORE, 0.4)
+            return [tuple(round(v / f) for v in boxes[i]) for i in np.array(keep).flatten()]
+
+    def faces(bgr) -> list[Rect]:
+        h, w = bgr.shape[:2]
+        return [r for b in find(bgr) if (r := Area(*b).clipped(w, h))]
+    return faces
+
+
+def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
+               found=None) -> list[tuple[Rect, tuple[float, float], list]]:
+    """Look for faces with face model `name` at every frame, up to FACE_RATE
+    a second, and turn them into areas that move with them: (rect, time
+    range, keys). A face unseen for up to FACE_PATIENCE s stays one area,
+    in a straight line across the gap. Returns nothing once `cancel` is set;
+    `progress` gets the percentage done, and `found`, if given, the time and
+    faces of each frame."""
+    detect = face_finder(name)
+    step = face_step(info.fps)
+    times = scan_times(info.duration, step)
+    samples = []
+    reader = FrameReader(video, info)
+    try:
+        for i, t in enumerate(times):
+            if cancel.is_set():
+                return []
+            got = reader.bgr(t)
+            if got is None or (samples and got[1] <= samples[-1][0]):  # past the end
+                break
+            boxes = detect(got[0])
+            samples.append((got[1], boxes))
+            if found:
+                found(got[1], boxes)
+            progress((i + 1) / len(times) * 100)
+    finally:
+        reader.close()
+    progress(100.0)
+    areas = merge_detections(samples, step, info.duration, info.width, info.height,
+                             moving=True, patience=round(FACE_PATIENCE / step))
+    return [(rect, rng, simplify_keys(keys, TRACK_TOL) if keys else [])
+            for rect, rng, keys in areas]
+
+
 class FrameReader:
     """Decode frames in-process, keeping the file open between requests.
     A step forward continues decoding from where the last request stopped,
@@ -1646,10 +1809,17 @@ class FrameReader:
 
     def gray(self, t: float) -> tuple[np.ndarray, float] | None:
         """Like get, as a gray (luma) array."""
+        return self._array(t, "gray")
+
+    def bgr(self, t: float) -> tuple[np.ndarray, float] | None:
+        """Like get, as an array of OpenCV's channel order (blue, green, red)."""
+        return self._array(t, "bgr24")
+
+    def _array(self, t: float, fmt: str) -> tuple[np.ndarray, float] | None:
         frame = self._find(self.t0 + t)
         if frame is None:
             return None
-        a = frame.to_ndarray(format="gray")
+        a = frame.to_ndarray(format=fmt)
         a = {90: np.rot90(a, -1), 180: np.rot90(a, 2), 270: np.rot90(a, 1)}.get(self.rotation, a)
         return np.ascontiguousarray(a), frame.time - self.t0
 
@@ -2437,6 +2607,53 @@ class AiWindow(ScanChoices):
         self.app.start_scan(ai_prompt({**s, **choice}), {**s, **choice}, step,
                             choice["effect"])
 
+
+class FaceWindow(tk.Toplevel):
+    """AI > Face detection: every face, with a model on this PC that looks at
+    every frame, becomes an area that moves with it."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Face detection")
+        self.transient(app.root)
+        body = tb.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        row = grid_rows(body)
+        self.detector = tk.StringVar(value=next(iter(FACE_MODELS)))
+        self.mode = tk.StringVar(value=MODES[load_ai_settings()["effect"]])
+        self.choice_texts = {
+            "YuNet": "YuNet (recommended): fast, finds faces from tiny to close-up",
+            "YOLOv9t-face": "YOLOv9t-face: about 8 times slower, takes fewer backs of heads "
+                            "for faces"}
+        models = tb.Frame(body)
+        for name, text in self.choice_texts.items():
+            tb.Radiobutton(models, text=text, variable=self.detector,
+                           value=name).pack(anchor="w", pady=2)
+        row("Model", models)
+        row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
+                                  state="readonly", width=14), sticky="w")
+        row(None, tb.Label(body, text="It looks at every frame, up to 30 a second, on this PC: "
+                                      "no frame is sent anywhere. The first time, the model is "
+                                      "downloaded (YuNet 0.2 MB, YOLO 7 MB).",
+                           bootstyle="secondary", wraplength=420, justify="left"),
+            column=0, columnspan=2, sticky="w")
+        buttons = tb.Frame(body)
+        row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        tb.Button(buttons, text="Close", bootstyle="secondary",
+                  command=self.destroy).pack(side="right")
+        tb.Button(buttons, text="Find faces", icon="person-bounding-box", bootstyle="primary",
+                  command=self._find).pack(side="right", padx=(0, 6))
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _find(self):
+        name, mode = self.detector.get(), next(k for k, v in MODES.items()
+                                               if v == self.mode.get())
+        self.destroy()
+        self.app.start_faces(name, mode)
+
+
 class App:
     def __init__(self, root: tk.Tk, path: str | None = None):
         self.root = root
@@ -2824,6 +3041,7 @@ class App:
         menu.add_cascade(label="View", menu=view)
         ai = tb.Menu(menu, tearoff=False)
         ai.add_command(label="Find areas…", command=self.find_areas)
+        ai.add_command(label="Face detection…", command=self.face_detection)
         ai.add_command(label="Settings…", command=lambda: AiSettingsWindow(self))
         menu.add_cascade(label="AI", menu=ai)
         tools = tb.Menu(menu, tearoff=False)
@@ -3997,30 +4215,48 @@ class App:
         elif not self._refuse_while_working():
             AiWindow(self)
 
+    def face_detection(self):
+        if not self.info:
+            messagebox.showerror("Face detection", "Open a video first.")
+        elif not self._refuse_while_working():
+            FaceWindow(self)
+
     def start_scan(self, prompt: str, s: dict, step: float | None, mode: str):
         """Ask the model about the frame shown (step None) or one frame every
         `step` s; each answer's boxes show as they come, and the areas are
         added when every answer is in."""
-        if self._refuse_while_working():
-            return
         if step is None:
             times = [self.shown_time if self.shown_time is not None else self.pos.get()]
         else:
             times = scan_times(self.info.duration, step)
+        self._start_job(f"Asking {s['model']} about {len(times)} frame"
+                        f"{'s' * (len(times) != 1)}…", step, mode,
+                        lambda cancel, progress, found: scan_video(
+                            self.video, self.info, prompt, s, times, step, cancel, progress, found))
+
+    def start_faces(self, name: str, mode: str):
+        """Look for faces with face model `name` at every frame, as start_scan."""
+        step = face_step(self.info.fps)
+        self._start_job(f"Looking for faces with {name}…", step, mode,
+                        lambda cancel, progress, found: find_faces(
+                            self.video, self.info, name, cancel, progress, found))
+
+    def _start_job(self, text: str, step: float | None, mode: str, job):
+        """Run `job(cancel, progress, found)` in a thread: an AI scan, whose
+        areas, of effect `mode`, are added when it ends."""
+        if self._refuse_while_working():
+            return
         self.scan_cancel, self.scan_mode = threading.Event(), mode
         self.scan_boxes, self.scan_step = [], step
         self.progress["value"] = 0
-        self.status.set(f"Asking {s['model']} about {len(times)} frame"
-                        f"{'s' * (len(times) != 1)}…")
+        self.status.set(text)
         self._set_busy(True)
-        threading.Thread(target=self._scan, args=(prompt, s, times, step, self.scan_cancel),
-                         daemon=True).start()
+        threading.Thread(target=self._scan, args=(job, self.scan_cancel), daemon=True).start()
 
-    def _scan(self, prompt, s, times, step, cancel: threading.Event):
+    def _scan(self, job, cancel: threading.Event):
         try:
-            result = scan_video(self.video, self.info, prompt, s, times, step, cancel,
-                                lambda pct: self.events.put(("progress", pct)),
-                                lambda t, boxes: self.events.put(("ai_boxes", t, boxes)))
+            result = job(cancel, lambda pct: self.events.put(("progress", pct)),
+                         lambda t, boxes: self.events.put(("ai_boxes", t, boxes)))
         except Exception as e:  # shown to the user; the app goes on
             result = e
         self.events.put(("ai_done", result, cancel.is_set()))
