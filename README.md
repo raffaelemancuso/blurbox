@@ -57,7 +57,7 @@ the program uses the files beside it. They include ffmpeg and
 ffprobe, so nothing else needs installing: the latest ffmpeg release, from
 [BtbN's builds](https://github.com/BtbN/FFmpeg-Builds) (GPL 3.0; its source
 is at [ffmpeg.org](https://ffmpeg.org/download.html)), used even if another
-ffmpeg is on `PATH`. The Windows one is about 200 MB to download (460 MB
+ffmpeg is on `PATH`. The Windows one is about 225 MB to download (525 MB
 unzipped) and starts in 2 to 3 s on a laptop (the very first start can take
 longer, while Windows checks the new files). The face models of
 [Face detection](#face-detection) are downloaded the first time they are
@@ -332,6 +332,18 @@ each face:
   window, a shirt) and more faces missed; lower, the other way round. On the
   basketball video below, YuNet-n at 0.6 added boxes on windows and shirts,
   and at 0.85 missed faces.
+- **Graphics card**: on, the model runs on the graphics card (off by
+  default). The Windows program has it for any card (DirectML); installed
+  with uv or pipx it needs `blurbox[gpu]` (`uv tool install "blurbox[gpu]"`),
+  DirectML on Windows, CUDA on Linux with an NVIDIA card (about 860 MB with
+  CUDA's libraries); the Linux program does not have it. Without it the switch
+  is greyed out. If the card cannot be used, the CPU looks for the faces and
+  the status bar says why. On a laptop with an RTX 4050, YOLOv9t-face was
+  about 3 times as fast on the card: 129 s instead of 408 s for the
+  basketball video below. YuNet-n gained little (84 s instead of 98 s),
+  since reading the video and following the faces stay on the CPU, and on a
+  20-second 1280×534 clip it was a little slower (18 s instead of 16 s), for the
+  time the card takes to start. The faces found were the same, to a pixel.
 
 The window remembers its choices, in `settings.json`.
 
@@ -351,9 +363,7 @@ areas.
 
 Compared with [Finding areas with AI](#finding-areas-with-ai), it finds
 only faces, but looks at every frame instead of one every 0.5 s, so a face
-that moves fast stays covered, and no frame leaves the PC. The detectors run
-on the CPU: the OpenCV that blurbox installs (`opencv-python-headless`) has
-no GPU support.
+that moves fast stays covered, and no frame leaves the PC.
 
 The first time, blurbox downloads the model into the settings folder
 (`%APPDATA%\blurbox\models` on Windows, `~/.config/blurbox/models` on Linux)
@@ -395,10 +405,13 @@ yunet-n; put it
 after the video, since `--faces video.mp4` takes the video for a model),
 `--box-size X` from 1 to 3 (at first 1.2), `--least-score S` between 0 and 1
 (at first 0.75 for yunet-n, 0.6 for yunet, 0.5 for yolo) and `--effect`. It looks at every
-frame, so it takes no `--every`, `--at` or AI model options.
+frame, so it takes no `--every`, `--at` or AI model options. With `--gpu`,
+the model runs on the graphics card (it needs `blurbox[gpu]`, see Face
+detection), whatever the window was left with.
 
 `render` writes next to the video unless `-o` says where, `--quality`
-sets the CRF, and `--gpu` encodes on the graphics card (see Output). A
+sets the CRF, and `--gpu` encodes on the graphics card (see Output), and
+with `--faces` finds the faces on it too. A
 video given to `render` takes the same options as `find`, but needs
 `--look-for`, `--prompt` or `--faces`.
 Neither command replaces an existing file without `--force`. Progress goes to

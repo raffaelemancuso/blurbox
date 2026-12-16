@@ -1728,14 +1728,25 @@ def _gpu_run(path: str, say):
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         # TF32, CUDA's default on recent cards, moved YOLO's boxes by up to 6 px
         opts = {"use_tf32": "0"} if provider == "CUDAExecutionProvider" else {}
-        session = ort.InferenceSession(path, so, providers=[(provider, opts)] + [
-            "CPUExecutionProvider"] * (provider != "CPUExecutionProvider"))
+
+        def session():
+            return ort.InferenceSession(path, so, providers=[(provider, opts)] + [
+                "CPUExecutionProvider"] * (provider != "CPUExecutionProvider"))
+        first = session()
     except Exception as e:  # a driver or a card that will not: the CPU will
         say(f"On the CPU: the graphics card could not be used ({e}).")
         return None
-    outputs = [o.name for o in session.get_outputs()]
-    feed = session.get_inputs()[0].name
-    return lambda blob: dict(zip(outputs, session.run(None, {feed: blob})))
+    outputs = [o.name for o in first.get_outputs()]
+    feed = first.get_inputs()[0].name
+    # A session per input size: DirectML runs fast only the size a session
+    # first saw (YuNet's look at a third of the frame was 5 times slower)
+    sessions = {}
+
+    def run(blob):
+        if blob.shape not in sessions:
+            sessions[blob.shape] = session() if sessions else first
+        return dict(zip(outputs, sessions[blob.shape].run(None, {feed: blob})))
+    return run
 
 
 def face_finder(name: str, score: float | None = None, gpu: bool = False,
@@ -2829,8 +2840,8 @@ class FaceWindow(tk.Toplevel):
         self.gpu = tk.BooleanVar(value=bool(runtime) and load_settings()["face_gpu"])
         self.gpu_box = tb.Checkbutton(
             body, variable=self.gpu, bootstyle="round-toggle",
-            text=f"On the graphics card ({GPU_NAMES.get(runtime, runtime)}): faster on long "
-                 "or large videos" if runtime else
+            text=f"On the graphics card ({GPU_NAMES.get(runtime, runtime)}): YOLO about 3 "
+                 "times as fast" if runtime else
                  "On the graphics card: install blurbox[gpu] to use it",
             state="normal" if runtime else "disabled")
         row("Graphics card", self.gpu_box, sticky="w")

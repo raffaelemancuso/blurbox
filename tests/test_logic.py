@@ -969,7 +969,28 @@ def test_face_detection_goes_on_on_the_cpu_without_a_graphics_card(face_models, 
     assert "no device" in notes[1] and "CPU" in notes[1]
 
 
-# Merging areas --------------------------------------------------------------
+def test_on_the_graphics_card_each_frame_size_has_its_own_session(face_models, monkeypatch):
+    # DirectML runs fast only the input size a session first saw: YuNet's
+    # look at a third of the frame, after the full one, was 5 times slower
+    ort = pytest.importorskip("onnxruntime")
+    use_config(monkeypatch, face_models)
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "CPUExecutionProvider")
+    real, shapes = ort.InferenceSession, []
+
+    class Session(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.seen = set()
+            shapes.append(self.seen)
+
+        def run(self, out, feed):
+            self.seen.update(v.shape for v in feed.values())
+            return super().run(out, feed)
+    monkeypatch.setattr(ort, "InferenceSession", Session)
+    find = bb.face_finder("YuNet-n", gpu=True)
+    img = tos_frame()
+    assert len(find(img)) == 2 and len(find(img)) == 2
+    assert sorted(len(s) for s in shapes) == [1, 1]  # two sizes, a session each --------------------------------------------------------------
 
 def test_merge_areas_covers_them_all_during_all_their_ranges():
     a = Area(10, 10, 20, 20, "pixelate", 8, [(3.0, 4.0), (0.0, 1.0)])
