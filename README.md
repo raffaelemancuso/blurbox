@@ -319,10 +319,18 @@ each face:
   and now and then takes the back of a head for a face. **YOLOv9t-face** is
   about 8 times slower, since it also looks at the frame in 640-pixel tiles
   so as not to miss small faces, and takes fewer backs of heads for faces.
-- **Effect**: blur by default (the effect set in AI → Settings).
+- **Effect**: blur by default.
 - **Box size**: how many times as large as the face found each area is,
   around its center, from 1 to 3: 1.2 by default, 20% larger, so the edges
   of the face stay covered as it moves.
+- **Least score**: how sure the model must be that a box is a face, between
+  0 and 1, kept for each model: 0.75 for YuNet and 0.5 for YOLOv9t-face by
+  default. Higher, fewer boxes on what is not a face (a window, a shirt) and
+  more faces missed; lower, the other way round. On the basketball video
+  below, YuNet at 0.6 added boxes on windows and shirts, and at 0.85 missed
+  faces.
+
+The window remembers its choices, in `settings.json`.
 
 It looks at every frame, up to 30 a second (every second frame of a 60 fps
 video), with frames larger than 1080p scaled down to it (a 4K frame is
@@ -346,11 +354,11 @@ no GPU support.
 
 The first time, blurbox downloads the model into the settings folder
 (`%APPDATA%\blurbox\models` on Windows, `~/.config/blurbox/models` on Linux)
-and checks it against its SHA-256: YuNet, 0.2 MB, from
-[OpenCV on Hugging Face](https://huggingface.co/opencv/face_detection_yunet),
-and YOLOv9t-face, 7 MB, from
-[lindevs/yolov9-face](https://github.com/lindevs/yolov9-face), both under
-the MIT license.
+and checks it against its SHA-256: YuNet, 0.3 MB, is YuNet-n from
+[ShiqiYu/libfacedetection.train](https://github.com/ShiqiYu/libfacedetection.train)
+(BSD-3-Clause), which finds more small faces than the YuNet OpenCV ships;
+YOLOv9t-face, 7 MB, is from
+[lindevs/yolov9-face](https://github.com/lindevs/yolov9-face) (MIT).
 
 ## Command line
 

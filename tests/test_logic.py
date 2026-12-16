@@ -781,8 +781,8 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
     import threading
     seen = []
 
-    def finder(name):
-        assert name == "YuNet"
+    def finder(name, score):
+        assert (name, score) == ("YuNet", None)  # None: the model's own least score
 
         def detect(bgr):
             seen.append(bgr.shape)
@@ -798,7 +798,7 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
     assert len(keys) == 2  # a straight line needs only its ends
     assert Area(keys=keys).rect_at(1.5)[0] == pytest.approx(10 + 46 - 4, abs=1)  # 1.2 by default
 
-    monkeypatch.setattr(bb, "face_finder", lambda name: lambda bgr: [(100, 100, 40, 20)])
+    monkeypatch.setattr(bb, "face_finder", lambda name, score: lambda bgr: [(100, 100, 40, 20)])
     for scale, box in ((1.5, (90, 95, 60, 30)), (1.0, (100, 100, 40, 20))):
         (rect, _, _), = bb.find_faces(media["mp4"], info, "YuNet", threading.Event(),
                                       done.append, lambda t, boxes: live.append(boxes),
@@ -807,7 +807,7 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
 
     cancel, seen = threading.Event(), []
 
-    def stopper(name):
+    def stopper(name, score):
         def detect(bgr):
             seen.append(1)
             if len(seen) == 5:
@@ -826,7 +826,7 @@ def test_find_faces_follows_a_face_it_misses_for_up_to_a_second(media, tmp_path,
     truth = moving_video(video)  # 10 fps: every frame is looked at
     seen = []
 
-    def finder(name):
+    def finder(name, score):
         def detect(bgr):
             seen.append(1)
             k = len(seen) - 1
@@ -851,7 +851,7 @@ def test_find_faces_follows_a_face_it_misses_for_up_to_a_second(media, tmp_path,
         def detect(bgr):
             n.append(1)
             return [] if 30 <= len(n) <= 41 else [(10 + far * (len(n) > 41), 100, 20, 20)]
-        return lambda name: detect
+        return lambda name, score: detect
     info = bb.probe(media["mp4"])
     for far, areas in ((60, 1), (280, 2)):
         monkeypatch.setattr(bb, "face_finder", found_again(far))

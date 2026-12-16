@@ -1121,7 +1121,10 @@ def ai_settings_path() -> Path:
 
 
 SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "outlines": True, "merge_same_time": True,
-                     "merge_limit": True}
+                     "merge_limit": True,
+                     # AI > Face detection's choices; "face_scores": model -> least score
+                     "face_model": "YuNet", "face_effect": "blur", "face_box_size": 1.2,
+                     "face_scores": {}}
 
 
 def settings_path() -> Path:
@@ -1615,12 +1618,15 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
 
 # Face detection: a model on this PC, at every frame ----------------------------
 
-# Name -> (file, where it is downloaded from on first use, its SHA-256); both MIT
+# Name -> (file, where it is downloaded from on first use, its SHA-256).
+# YuNet is YuNet-n (BSD-3-Clause), which finds more small faces than OpenCV's
+# 2023mar YuNet: 0.811 against 0.750 on the hard part of WIDER FACE, and about
+# 5% more faces on a basketball video. YOLOv9t-face is MIT.
 FACE_MODELS = {
-    "YuNet": ("face_detection_yunet_2023mar.onnx",
-              "https://huggingface.co/opencv/face_detection_yunet/resolve/main/"
-              "face_detection_yunet_2023mar.onnx",
-              "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+    "YuNet": ("yunet_n_dynamic.onnx",
+              "https://raw.githubusercontent.com/ShiqiYu/libfacedetection.train/"
+              "02246e79b1e976c83d1e135a85e0628120c93769/onnx/yunet_n_dynamic.onnx",
+              "104ee26c71d5c270ce79a6b3dced91c91013260d29a6bf18f9296c5b8c4c2b12"),
     "YOLOv9t-face": ("yolov9t-face-lindevs.onnx",
                      "https://github.com/lindevs/yolov9-face/releases/download/1.0.0/"
                      "yolov9t-face-lindevs.onnx",
@@ -1628,8 +1634,10 @@ FACE_MODELS = {
 }
 FACE_RATE = 30  # frames looked at a second, at most
 FACE_PX = 1920  # longest side a frame is looked at with: a 4K frame at 1080p
-FACE_SCORE = 0.6  # least score of a face, for YuNet
-YOLO_SCORE = 0.5  # and for YOLO
+# The least score of a face (0 to 1) of each model, unless changed in the
+# Face detection window: YuNet-n at 0.6 put boxes on windows and shirts of a
+# basketball video, at 0.75 fewer and still on every face, at 0.85 it missed faces
+FACE_SCORES = {"YuNet": 0.75, "YOLOv9t-face": 0.5}
 YOLO_PX = 640  # the YOLO model's input: a square this wide, no other size
 TILE_OVERLAP = 96  # px, so a face on the edge of a tile is whole in the next
 FACE_PATIENCE = 1.0  # s a face may go unseen (in profile, behind an arm) and stay one area
@@ -1677,9 +1685,11 @@ def face_model(name: str) -> Path:
     return path
 
 
-def face_finder(name: str):
+def face_finder(name: str, score: float | None = None):
     """A function giving the faces (x, y, w, h) in a frame, a BGR array, as
-    face model `name` sees them."""
+    face model `name` sees them: those of at least `score` (by default the
+    model's own, FACE_SCORES)."""
+    least = FACE_SCORES[name] if score is None else score
     import cv2  # only here: nothing else needs OpenCV, which takes a while to load
     path = str(face_model(name))
 
@@ -1689,7 +1699,7 @@ def face_finder(name: str):
                                              interpolation=cv2.INTER_AREA)
 
     if name == "YuNet":
-        net = cv2.FaceDetectorYN.create(path, "", (320, 320), FACE_SCORE, 0.3, 5000)
+        net = cv2.FaceDetectorYN.create(path, "", (320, 320), least, 0.3, 5000)
 
         def find(bgr):
             # YuNet knows faces of about 10 to 300 px: a second look at a
@@ -1717,8 +1727,8 @@ def face_finder(name: str):
             net.setInput(cv2.dnn.blobFromImage(square, 1 / 255, (YOLO_PX, YOLO_PX), swapRB=True))
             out = net.forward()[0].T  # a row a guess: center x, center y, w, h, score
             k = side / YOLO_PX
-            return [((cx - bw / 2) * k, (cy - bh / 2) * k, bw * k, bh * k, score)
-                    for cx, cy, bw, bh, score in out[out[:, 4] >= YOLO_SCORE]]
+            return [((cx - bw / 2) * k, (cy - bh / 2) * k, bw * k, bh * k, sc)
+                    for cx, cy, bw, bh, sc in out[out[:, 4] >= least]]
 
         def find(bgr):
             # The model sees a 640 px square, where a small face is lost: so
@@ -1733,7 +1743,7 @@ def face_finder(name: str):
                         found += [(x + x0, y + y0, bw, bh, s) for x, y, bw, bh, s
                                   in look(img[y0:y0 + YOLO_PX, x0:x0 + YOLO_PX])]
             boxes = [[float(v) for v in c[:4]] for c in found]
-            keep = cv2.dnn.NMSBoxes(boxes, [float(c[4]) for c in found], YOLO_SCORE, 0.4)
+            keep = cv2.dnn.NMSBoxes(boxes, [float(c[4]) for c in found], least, 0.4)
             return [tuple(round(v / f) for v in boxes[i]) for i in np.array(keep).flatten()]
 
     def faces(bgr) -> list[Rect]:
@@ -1743,16 +1753,17 @@ def face_finder(name: str):
 
 
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
-               found=None, scale: float = FACE_SCALE
+               found=None, scale: float = FACE_SCALE, score: float | None = None
                ) -> list[tuple[Rect, tuple[float, float], list]]:
-    """Look for faces with face model `name` at every frame, up to FACE_RATE
-    a second, each made `scale` times as large around its center, and turn
+    """Look for faces of at least `score` (face_finder) with face model
+    `name` at every frame, up to FACE_RATE a second, each made `scale` times
+    as large around its center, and turn
     them into areas that move with them: (rect, time range, keys). A face
     unseen for up to FACE_PATIENCE s stays one area, followed across the gap
     by how it looked (track_keys). Returns nothing once `cancel` is set;
     `progress` gets the percentage done, and `found`, if given, the time and
     faces of each frame."""
-    detect = face_finder(name)
+    detect = face_finder(name, score)
     step = face_step(info.fps)
     times = scan_times(info.duration, step)
     samples = []
@@ -2679,9 +2690,19 @@ class FaceWindow(tk.Toplevel):
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
         row = grid_rows(body)
-        self.detector = tk.StringVar(value=next(iter(FACE_MODELS)))
-        self.mode = tk.StringVar(value=MODES[load_ai_settings()["effect"]])
-        self.scale = tk.StringVar(value=str(FACE_SCALE))
+        # Where the last search left them, each checked
+        s = load_settings()
+        self.detector = tk.StringVar(value=s["face_model"] if s["face_model"] in FACE_MODELS
+                                     else next(iter(FACE_MODELS)))
+        self.mode = tk.StringVar(value=MODES.get(s["face_effect"], MODES["blur"]))
+        self.scale = tk.StringVar(value=str(s["face_box_size"]
+                                            if 1 <= s["face_box_size"] <= 3 else FACE_SCALE))
+        # The least score of each model; the box shows the model chosen's
+        self.scores = {n: str(v) if isinstance(v := s["face_scores"].get(n), float) and 0 < v < 1
+                       else str(d) for n, d in FACE_SCORES.items()}
+        self.score = tk.StringVar(value=self.scores[self.detector.get()])
+        self.shown = self.detector.get()
+        self.detector.trace_add("write", lambda *_: self._model_chosen())
         self.choice_texts = {
             "YuNet": "YuNet (recommended): fast, finds faces from tiny to close-up",
             "YOLOv9t-face": "YOLOv9t-face: about 8 times slower, takes fewer backs of heads "
@@ -2699,9 +2720,16 @@ class FaceWindow(tk.Toplevel):
         tb.Label(size, text="× each face found: 1.2 is 20% larger, around its center").pack(
             side="left", padx=(6, 0))
         row("Box size", size, sticky="w")
+        least = tb.Frame(body)
+        tb.Spinbox(least, textvariable=self.score, from_=0.05, to=0.95, increment=0.05,
+                   width=5).pack(side="left")
+        tb.Label(least, text="of a face, 0 to 1: higher, fewer boxes on what is not a face, "
+                             "and more faces missed", wraplength=330, justify="left").pack(
+            side="left", padx=(6, 0))
+        row("Least score", least, sticky="w")
         row(None, tb.Label(body, text="It looks at every frame, up to 30 a second, on this PC: "
                                       "no frame is sent anywhere. The first time, the model is "
-                                      "downloaded (YuNet 0.2 MB, YOLO 7 MB).",
+                                      "downloaded (YuNet 0.3 MB, YOLO 7 MB).",
                            bootstyle="secondary", wraplength=420, justify="left"),
             column=0, columnspan=2, sticky="w")
         buttons = tb.Frame(body)
@@ -2712,6 +2740,12 @@ class FaceWindow(tk.Toplevel):
                   command=self._find).pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda e: self.destroy())
 
+    def _model_chosen(self):
+        """Keep the least score typed for the model shown; show the chosen one's."""
+        self.scores[self.shown] = self.score.get()
+        self.shown = self.detector.get()
+        self.score.set(self.scores[self.shown])
+
     def _find(self):
         try:
             scale = float(self.scale.get().replace(",", "."))
@@ -2720,10 +2754,21 @@ class FaceWindow(tk.Toplevel):
         except ValueError:
             messagebox.showerror("Face detection", "The box size must be a number from 1 to 3.")
             return
+        try:
+            score = float(self.score.get().replace(",", "."))
+            if not 0 < score < 1:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Face detection",
+                                 "The least score must be a number between 0 and 1.")
+            return
         name, mode = self.detector.get(), next(k for k, v in MODES.items()
                                                if v == self.mode.get())
+        s = load_settings()
+        save_settings({**s, "face_model": name, "face_effect": mode, "face_box_size": scale,
+                       "face_scores": {**s["face_scores"], name: score}})
         self.destroy()
-        self.app.start_faces(name, mode, scale)
+        self.app.start_faces(name, mode, scale, score)
 
 
 class App:
@@ -4306,13 +4351,15 @@ class App:
                         lambda cancel, progress, found: scan_video(
                             self.video, self.info, prompt, s, times, step, cancel, progress, found))
 
-    def start_faces(self, name: str, mode: str, scale: float = FACE_SCALE):
-        """Look for faces with face model `name` at every frame, each box made
-        `scale` times as large, as start_scan."""
+    def start_faces(self, name: str, mode: str, scale: float = FACE_SCALE,
+                    score: float | None = None):
+        """Look for faces of at least `score` with face model `name` at every
+        frame, each box made `scale` times as large, as start_scan."""
         step = face_step(self.info.fps)
         self._start_job(f"Looking for faces with {name}…", step, mode,
                         lambda cancel, progress, found: find_faces(
-                            self.video, self.info, name, cancel, progress, found, scale))
+                            self.video, self.info, name, cancel, progress, found, scale,
+                            score))
 
     def _start_job(self, text: str, step: float | None, mode: str, job):
         """Run `job(cancel, progress, found)` in a thread: an AI scan, whose

@@ -784,8 +784,8 @@ def test_scan_shows_each_frames_boxes_as_they_come(app, monkeypatch):
 def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monkeypatch):
     names = []
 
-    def finder(name):
-        names.append(name)
+    def finder(name, score):
+        names.append((name, score))
         return lambda bgr: [(10, 20, 40, 40)]
     monkeypatch.setattr(bb, "face_finder", finder)
     bar = app.root.nametowidget(app.root["menu"])
@@ -794,28 +794,46 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
         "menu"))
     item = next(i for i in range(ai.index("end") + 1)
                 if ai.type(i) == "command" and ai.entrycget(i, "label") == "Face detection…")
-    ai.invoke(item)
-    w = next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
+
+    def window():
+        ai.invoke(item)
+        return next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
+    w = window()
     assert w.detector.get() == "YuNet" and "recommended" in w.choice_texts["YuNet"]
     assert list(w.choice_texts) == list(bb.FACE_MODELS)
-    assert w.scale.get() == "1.2"
+    assert (w.scale.get(), w.score.get(), w.mode.get()) == ("1.2", "0.75", bb.MODES["blur"])
     w.detector.set("YOLOv9t-face")
+    assert w.score.get() == "0.5"  # each model has its own
+    w.score.set("0.4")
+    w.detector.set("YuNet")
+    assert w.score.get() == "0.75"
+    w.detector.set("YOLOv9t-face")
+    assert w.score.get() == "0.4"
     w.mode.set(bb.MODES["pixelate"])
-    for wrong in ("0.5", "big"):
-        w.scale.set(wrong)
+    for scale, score in (("0.5", "0.4"), ("big", "0.4"), ("1.5", "1"), ("1.5", "none")):
+        w.scale.set(scale)
+        w.score.set(score)
         w._find()
-    assert len(dialogs["errors"]) == 2 and "from 1 to 3" in dialogs["errors"][0]
+    assert len(dialogs["errors"]) == 4 and "from 1 to 3" in dialogs["errors"][0]
+    assert "between 0 and 1" in dialogs["errors"][2]
     assert names == [] and w.winfo_exists()  # nothing started
     w.scale.set("1,5")  # a decimal comma will do too
+    w.score.set("0,4")
     w._find()
     end = time.time() + 20
     while app.scan_cancel is not None and time.time() < end:
         pump(app)
-    assert names == ["YOLOv9t-face"] and not w.winfo_exists()
+    assert names == [("YOLOv9t-face", 0.4)] and not w.winfo_exists()
     a, = app.areas
     assert a.mode == "pixelate" and a.ranges == [pytest.approx((0.0, 3.0), abs=0.02)]
     assert a.rect_at(1.0) == (0, 10, 60, 60)  # the face times 1.5, all along
     assert "1 area" in app.status.get()
+    w = window()  # starts from the choices of the last search
+    assert (w.detector.get(), w.mode.get(), w.scale.get(), w.score.get()) == (
+        "YOLOv9t-face", bb.MODES["pixelate"], "1.5", "0.4")
+    w.detector.set("YuNet")
+    assert w.score.get() == "0.75"
+    w.destroy()
 
 
 def tooltip_of(app, widget) -> str:
