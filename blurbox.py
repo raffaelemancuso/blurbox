@@ -1297,7 +1297,7 @@ def parse_boxes(text: str, width: int, height: int) -> list[Rect]:
     while i >= 0:
         try:
             items, end = decoder.raw_decode(text, i)
-        except ValueError:  # prose in brackets, or broken JSON
+        except (ValueError, RecursionError):  # prose in brackets, broken or absurdly nested JSON
             items, end = None, i + 1
         pairs = [pair for item in items if isinstance(item, list) for pair in item
                  if isinstance(pair, tuple) and pair[0] in ("box_2d", "bbox_2d")
@@ -1307,7 +1307,7 @@ def parse_boxes(text: str, width: int, height: int) -> list[Rect]:
     boxes = []
     for k, b in found:
         if not (isinstance(b, list) and len(b) == 4
-                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in b)):
+                and all(isinstance(v, (int, float)) and -1e6 < v < 1e6 for v in b)):
             continue
         if k == "bbox_2d":
             b = [b[1], b[0], b[3], b[2]]

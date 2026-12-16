@@ -418,6 +418,15 @@ def test_parse_boxes_reads_every_way_a_model_answers():
     assert bb.parse_boxes(text, 100, 100) == [(0, 0, 50, 50), (60, 60, 10, 10)]
 
 
+
+def test_parse_boxes_survives_a_reply_that_is_hostile_to_the_json_parser():
+    good = '[{"bbox_2d": [0, 0, 500, 500]}]'
+    # A number of 400 digits overflows float(); a few thousand nested brackets overflow the stack
+    huge = '[{"bbox_2d": [' + "9" * 400 + ", 0, 10, 10]}]"
+    assert bb.parse_boxes(huge + " " + good, 100, 100) == [(0, 0, 50, 50)]
+    assert bb.parse_boxes("[" * 3000 + " " + good, 100, 100) == [(0, 0, 50, 50)]
+
+
 def runner(t):
     """A 40 px face going 60 px a second: no overlap from one sample to the next."""
     return (round(100 + 60 * t), 100, 40, 40)
