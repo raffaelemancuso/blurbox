@@ -2,7 +2,11 @@
 
 What changed in each version. On a release, the version's section becomes the notes of its GitHub release (`.github/workflows/publish.yml`): add the changes under "Unreleased" as they are made, and rename that heading to `## X.Y.Z (YYYY-MM-DD)` before tagging. One line per paragraph or bullet, since GitHub shows every line break of a release's notes. Versions before 0.4.0 are described in their [GitHub releases](https://github.com/raffaelemancuso/blurbox/releases).
 
-## Unreleased
+## 0.6.0 (2026-12-16)
+
+`uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.
+
+Find faces, text, objects and number plates with fast, free detectors that run on your PC, try their settings on one frame before the whole video, and change many areas at once; and 20 fixes, some of which kept work or a video from being lost.
 
 **New**
 - AI → Face detection…: finds every face with a face detector on this PC, YuNet-n (recommended, about 0.05 to 0.08 s a frame at 1080p), YuNet (OpenCV's, a little faster, misses more small faces) or YOLOv9t-face (about 8 times slower, fewer backs of heads taken for faces), at every frame up to 30 a second, and adds an area that moves with each face, as large as the face times Box size (1.2 by default, 20% larger), keeping the boxes the model scores at least Least score (0.65 for YuNet-n, 0.6 for YuNet, 0.5 for YOLOv9t-face by default; higher, fewer boxes on what is not a face and more faces missed); the window remembers its choices; no vision model or server needed, and no frame leaves the PC. The model is downloaded the first time (0.3 MB for a YuNet, 7 MB for YOLO) and checked against its SHA-256; YuNet-n is the newer YuNet from libfacedetection.train, which finds about 5% more faces on a basketball video. A face unseen for up to a second (a turn, a hand in front) stays one area and is followed across the gap by how it looks. On a 24-second basketball video at 60 fps, YuNet took about a minute and a half and covered every face in view. blurbox now needs OpenCV (`opencv-python-headless`)
