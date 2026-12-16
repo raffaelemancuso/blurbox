@@ -29,6 +29,7 @@ What changed in each version. On a release, the version's section becomes the no
 - AI → Settings keeps the API URL and model of each provider, as it keeps its key: choosing a provider brings back the ones last used with it, and "Other" no longer keeps the URL of the provider before. `--provider` does the same
 - Merge nearby areas keeps merged areas small, a switch on by default: a group merges only if its rectangle is at most 4 times what its pieces cover at every moment it is on, so faces spread over the frame or over time no longer become one rectangle over much of the picture. Its switches are remembered
 - blurbox now needs Python 3.12 or newer and PyAV 19 or newer
+- `blurbox_shortcut.ps1 -Gpu` makes the shortcut (and, with `-FileType`, the double click on a project) run blurbox from a source checkout with onnxruntime-directml, so the detections' Graphics card switch works
 
 **Fixed**
 - A video whose tags are not in UTF-8 opens: one made by an old Apple camera, which names its track in Mac Roman, stopped blurbox with "'utf-8' codec can't decode byte"

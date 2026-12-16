@@ -9,8 +9,10 @@
 #   .\blurbox_shortcut.ps1 -Desktop        # also one on the Desktop
 #   .\blurbox_shortcut.ps1 -StartMenu      # also one in the Start menu
 #   .\blurbox_shortcut.ps1 -FileType       # also open .blurbox projects with a double click
+#   .\blurbox_shortcut.ps1 -Gpu            # with onnxruntime-directml, as blurbox[gpu], so the
+#                                          # detections' Graphics card switch works
 
-param([switch]$Desktop, [switch]$StartMenu, [switch]$FileType)
+param([switch]$Desktop, [switch]$StartMenu, [switch]$FileType, [switch]$Gpu)
 
 $ErrorActionPreference = "Stop"
 
@@ -19,6 +21,8 @@ if (-not $uvw) { throw "uvw.exe not found on PATH: install uv first (https://doc
 $script = Join-Path $PSScriptRoot "blurbox.py"
 if (-not (Test-Path $script)) { throw "Not found: $script" }
 $icon = Join-Path $PSScriptRoot "docs\logo.ico"
+# The script's own environment lacks blurbox[gpu]'s onnxruntime: -Gpu adds it
+$with = if ($Gpu) { "--with onnxruntime-directml " } else { "" }
 
 $targets = @(Join-Path $PSScriptRoot "blurbox.lnk")
 if ($Desktop) {
@@ -33,7 +37,7 @@ $shell = New-Object -ComObject WScript.Shell
 foreach ($lnk in $targets) {
     $s = $shell.CreateShortcut($lnk)
     $s.TargetPath = $uvw
-    $s.Arguments = "run --gui-script `"$script`""
+    $s.Arguments = "run $with--gui-script `"$script`""
     $s.WorkingDirectory = $PSScriptRoot
     if (Test-Path $icon) { $s.IconLocation = "$icon,0" }
     $s.Description = "Cover part of a video (black box, blur, pixelate) with ffmpeg"
@@ -51,7 +55,7 @@ if ($FileType) {
         New-Item -Force -Path "$classes\$progId\DefaultIcon" -Value "`"$icon`",0" | Out-Null
     }
     New-Item -Force -Path "$classes\$progId\shell\open\command" `
-        -Value "`"$uvw`" run --gui-script `"$script`" `"%1`"" | Out-Null
+        -Value "`"$uvw`" run $with--gui-script `"$script`" `"%1`"" | Out-Null
     # Tell Explorer, so the icon and the double click work without a restart
     Add-Type -Namespace Win32 -Name Shell -MemberDefinition `
         '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);'
