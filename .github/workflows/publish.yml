@@ -1,8 +1,9 @@
 name: publish
 
 # Pushing a tag vX.Y.Z publishes that version to PyPI, once the tests pass,
-# and creates its GitHub release with single-file executables for Windows
-# and Linux, and the version's section of CHANGELOG.md as its notes. No token for PyPI: PyPI trusts this workflow (trusted
+# and creates its GitHub release with the ready-made programs for Windows
+# and Linux (zipped program folders), and the version's section of
+# CHANGELOG.md as its notes. No token for PyPI: PyPI trusts this workflow (trusted
 # publishing), through the "pypi" environment named in the project's
 # publisher settings on PyPI.
 
@@ -78,13 +79,10 @@ jobs:
           python-version: "3.13"
       # PyInstaller pinned: a release is built with the version it was tested with
       - run: uv run --with pyinstaller==6.22.3 python tools/build_binary.py
-      # Windows also gets blurbox-cli-...exe, with a console for the command line
-      - if: runner.os == 'Windows'
-        run: uv run --with pyinstaller==6.22.3 python tools/build_binary.py --console
       - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.os }}
-          path: dist/blurbox-*-*-*
+          path: dist/blurbox-*.zip
 
   release:
     needs: [publish, binaries, notes]

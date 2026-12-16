@@ -91,7 +91,7 @@ from PIL import Image, ImageTk
 
 def bundled(name: str) -> str | None:
     """Program `name` of the ffmpeg shipped inside the ready-made program
-    (tools/build_binary.py), which PyInstaller unpacks into sys._MEIPASS."""
+    (tools/build_binary.py), in its folder of files, sys._MEIPASS."""
     base = getattr(sys, "_MEIPASS", None)
     path = base and Path(base, "ffmpeg", "bin", name + (".exe" if sys.platform == "win32" else ""))
     if not (path and path.exists()):

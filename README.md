@@ -50,18 +50,19 @@ static build).
 
 Every [release](https://github.com/raffaelemancuso/blurbox/releases/latest)
 has a ready-made program for Windows and one for Linux (64-bit), which need
-no Python: `blurbox-<version>-windows-x64.exe` and
-`blurbox-<version>-linux-x64`. Download one and start it. On Linux, make it
-executable first (`chmod +x blurbox-*-linux-x64`). They include ffmpeg and
+no Python: `blurbox-<version>-windows-x64.zip` and
+`blurbox-<version>-linux-x64.zip`. Download one, unzip it anywhere and start
+`blurbox.exe` (on Linux, `blurbox`) in its folder; keep the folder whole, as
+the program uses the files beside it. They include ffmpeg and
 ffprobe, so nothing else needs installing: the latest ffmpeg release, from
 [BtbN's builds](https://github.com/BtbN/FFmpeg-Builds) (GPL 3.0; its source
 is at [ffmpeg.org](https://ffmpeg.org/download.html)), used even if another
-ffmpeg is on `PATH`. They are about 300 MB, and take about 13 s to start on
-a laptop, while they unpack (the very first start can take a minute, while
-Windows checks the new file). The face models of
+ffmpeg is on `PATH`. The Windows one is about 200 MB to download (460 MB
+unzipped) and starts in 2 to 3 s on a laptop (the very first start can take
+longer, while Windows checks the new files). The face models of
 [Face detection](#face-detection) are downloaded the first time they are
-used. For the [command line](#command-line) on Windows there is also
-`blurbox-cli-<version>-windows-x64.exe`.
+used. For the [command line](#command-line) on Windows, use
+`blurbox-cli.exe`, in the same folder.
 
 Windows may warn that the program comes from an unknown publisher, since it
 is not signed: choose "More info", then "Run anyway".
@@ -384,8 +385,8 @@ Exit codes: 0 done, 1 error, 2 wrong arguments, 3 nothing found to cover (no
 file written). Ctrl+C stops the job and removes a half-written video.
 
 On Windows, type `blurbox-cli` instead of `blurbox` (installed with the Python
-package), or use `blurbox-cli-<version>-windows-x64.exe` from the release: the
-plain `blurbox` there opens without a console, so it would show nothing. On
+package), or `blurbox-cli.exe` in the folder of the ready-made program: the
+plain `blurbox` opens without a console, so it would show nothing. On
 Linux, `blurbox` does both.
 
 ## Output

@@ -1,19 +1,20 @@
-"""Build blurbox as a single executable file for this system with PyInstaller:
-dist/blurbox-<version>-<windows|linux>-<machine>[.exe], with everything it
-needs inside, ffmpeg and ffprobe included, so nothing else has to be
-installed: the latest release of BtbN's GPL builds
+"""Build blurbox for this system with PyInstaller, as a program folder,
+zipped: dist/blurbox-<version>-<windows|linux>-<machine>.zip, with
+everything it needs inside, ffmpeg and ffprobe included, so nothing else has
+to be installed: the latest release of BtbN's GPL builds
 (https://github.com/BtbN/FFmpeg-Builds), in their "shared" form, whose
 libraries both programs use, checked against the release's checksums, with
-their licence (ffmpeg/LICENSE.txt inside the program). The face models of
+their licence (_internal/ffmpeg/LICENSE.txt). The face models of
 AI > Face detection are not inside: blurbox downloads them when first used.
+
+A folder rather than a single file, which would unpack all of it (about
+300 MB) at every start. On Windows the folder holds blurbox.exe, without a
+console, for the window, and blurbox-cli.exe, with one, for the command line
+(blurbox-cli find ..., blurbox-cli render ...); on Linux, blurbox does both.
 
 The release workflow runs it on Windows and on Linux; locally:
 
-    uv run --with pyinstaller python tools/build_binary.py [--console]
-
---console builds dist/blurbox-cli-..., with a console for the command line
-(blurbox-cli find ..., blurbox-cli render ...): on Windows the default
-executable has none, so it prints nothing. On Linux one executable does both.
+    uv run --with pyinstaller python tools/build_binary.py
 
 Downloads are kept in build/downloads (git-ignored) and used again; a newer
 ffmpeg release replaces the one kept. GH_TOKEN, if set, is sent to the
@@ -114,25 +115,54 @@ def ffmpeg_files(folder: Path) -> list[tuple[Path, str]]:
     return files + [(folder / "LICENSE.txt", "ffmpeg")]
 
 
+# The PyInstaller spec: one analysis of blurbox.py, its programs, one folder
+SPEC = """\
+from pathlib import PurePath
+
+a = Analysis([{script!r}], datas={datas!r},
+             # Pillow imports it only at run time, to hand its images to Tk
+             hiddenimports=["PIL._tkinter_finder"])
+
+
+def own_folder(dest):
+    # ffmpeg's, or a package's .libs, which the package adds to the DLL path
+    top = PurePath(dest).parts[:-1]
+    return bool(top) and (top[0] == "ffmpeg" or top[0].endswith(".libs"))
+
+
+# PyInstaller also copies each library of such a folder to the top, as a
+# dependency of the others there: about 280 MB more, never used
+inner = set(PurePath(d).name.lower() for d, *_ in a.binaries + a.datas if own_folder(d))
+a.binaries = [b for b in a.binaries
+              if len(PurePath(b[0]).parts) > 1 or PurePath(b[0]).name.lower() not in inner]
+pyz = PYZ(a.pure)
+programs = [EXE(pyz, a.scripts, exclude_binaries=True, name=n, console=c, icon={icon!r})
+            for n, c in {programs!r}]
+COLLECT(*programs, a.binaries, a.datas, name={name!r})
+"""
+
+
 def main():
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     system = "windows" if sys.platform == "win32" else sys.platform
     machine = {"amd64": "x64", "x86_64": "x64"}.get(platform.machine().lower(),
                                                     platform.machine().lower())
-    console = sys.argv[1:] == ["--console"]
-    name = f"blurbox{'-cli' * console}-{version}-{system}-{machine}"
+    name = f"blurbox-{version}-{system}-{machine}"
+    # A Windows program either has a console or has none
+    programs = ([("blurbox", False), ("blurbox-cli", True)] if sys.platform == "win32"
+                else [("blurbox", True)])
     # As data, not binaries: PyInstaller would otherwise also copy every
     # library ffmpeg uses to the top folder, a second time
-    data = [arg for src, dest in ffmpeg_files(latest_ffmpeg())
-            for arg in ("--add-data", f"{src}{os.pathsep}{dest}")]
-    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
-                    "--console" if console else "--windowed",
-                    "--name", name, "--icon", str(ROOT / "docs" / "logo.ico"),
-                    # Pillow imports it only at run time, to hand its images to Tk
-                    "--hidden-import", "PIL._tkinter_finder", *data,
+    datas = [(str(src), dest) for src, dest in ffmpeg_files(latest_ffmpeg())]
+    spec = ROOT / "build" / "blurbox.spec"
+    spec.parent.mkdir(exist_ok=True)
+    spec.write_text(SPEC.format(script=str(ROOT / "blurbox.py"), datas=datas, programs=programs,
+                                icon=str(ROOT / "docs" / "logo.ico"), name=name), encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
                     "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
-                    "--specpath", str(ROOT / "build"), str(ROOT / "blurbox.py")], check=True)
-    out = ROOT / "dist" / (name + (".exe" if sys.platform == "win32" else ""))
+                    str(spec)], check=True)
+    print(f"zipping dist/{name}", flush=True)
+    out = Path(shutil.make_archive(str(ROOT / "dist" / name), "zip", ROOT / "dist", name))
     print(f"{out}  {out.stat().st_size / 1e6:.0f} MB")
 
 
