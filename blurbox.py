@@ -55,6 +55,7 @@ file first, then by its absolute path.
 
 import argparse
 import base64
+import bisect
 import contextlib
 import copy
 import functools
@@ -339,11 +340,12 @@ class Area:
             return self.place(self.range_at(t)) if self.ranges else (self.x, self.y, self.w, self.h)
         if t <= k[0][0]:
             return k[0][1:]
-        for (t0, *a), (t1, *b) in zip(k, k[1:]):
-            if t <= t1:
-                f = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
-                return tuple(round(p + (q - p) * f) for p, q in zip(a, b))
-        return k[-1][1:]
+        i = bisect.bisect_left(k, t, key=lambda key: key[0])  # the first key at or after t
+        if i == len(k):
+            return k[-1][1:]
+        (t0, *a), (t1, *b) = k[i - 1], k[i]
+        f = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+        return tuple(round(p + (q - p) * f) for p, q in zip(a, b))
 
     def set_at(self, t: float, x: int, y: int, w: int, h: int, near: float):
         """Put the box at time `t`: a moving area gets a key there, or moves

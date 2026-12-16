@@ -128,6 +128,19 @@ def test_a_moving_area_goes_straight_between_its_keys_and_takes_a_key_where_move
     assert (still.x, still.y, still.w, still.h, still.keys) == (1, 2, 3, 4, [])
 
 
+def test_a_moving_area_with_many_keys_gives_its_box_at_every_frame_fast():
+    # A face followed for 15 minutes at 30 fps; the export asks for the box
+    # at every frame, so one lookup must not walk all the keys
+    import time
+    n = 27000
+    a = Area(ranges=[(0.0, n / 30)], keys=[(i / 30, i % 500, 10, 40, 40) for i in range(n)])
+    start = time.perf_counter()
+    boxes = [a.rect_at((i + 0.5) / 30) for i in range(n)]
+    assert time.perf_counter() - start < 2.0
+    assert boxes[0] == (0, 10, 40, 40) and boxes[101] == (102, 10, 40, 40)  # half way: rounds
+    assert boxes[-1] == ((n - 1) % 500, 10, 40, 40)  # after the last key: there
+
+
 def test_each_time_range_has_its_own_place():
     a = Area(10, 10, 20, 20, "blur", ranges=[(2.0, 3.0), (0.0, 1.0)])
     assert a.ranges == [(0.0, 1.0), (2.0, 3.0)]
