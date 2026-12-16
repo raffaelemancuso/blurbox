@@ -1373,6 +1373,31 @@ def test_merge_selected_areas(app, dialogs):
     assert len(app.areas) == 2 and "two or more" in app.status.get()
 
 
+def test_select_all_then_a_new_effect_or_strength_changes_every_selected_area(app, dialogs):
+    add_areas(app, [10, 40, 70])
+    app.areas[0].strength = 35  # area 1's own strength: not the one in the box
+    app.select_all_btn.invoke()
+    assert app.area_list.curselection() == (0, 1, 2)
+    app.draw_areas()
+    assert red_outlines(app) == 3
+    app.mode.set("pixelate")
+    assert [a.mode for a in app.areas] == ["pixelate"] * 3
+    assert app.areas[0].strength == 35  # only the effect changed
+    assert all("Pixelate" in app.area_list.get(i) for i in range(3))
+    assert app.area_list.curselection() == (0, 1, 2)  # still all selected
+    app.strength.set("12")
+    assert [a.strength for a in app.areas] == [12] * 3
+    # One area selected: the others keep theirs
+    app.select_area(1)
+    app.mode.set("black")
+    assert [a.mode for a in app.areas] == ["pixelate", "black", "pixelate"]
+    # With no area selected, Select all picks every one too
+    app.cur = None
+    app.area_list.selection_clear(0, "end")
+    app.select_all_btn.invoke()
+    assert app.area_list.curselection() == (0, 1, 2) and app.cur == 0
+
+
 # Playback -------------------------------------------------------------------
 
 def test_play_moves_the_playhead_in_real_time_until_a_pause_or_the_end(app):

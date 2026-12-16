@@ -3508,6 +3508,13 @@ class App:
                   command=self.delete_area).pack(side="right")
         tb.Button(ab, text="Delete all", icon="trash3-fill", bootstyle="danger-outline",
                   command=self.delete_all).pack(side="right", padx=(0, 4))
+        ab = tb.Frame(sec)
+        ab.pack(fill="x", pady=(4, 0))
+        self.select_all_btn = tb.Button(ab, text="Select all", icon="check2-all",
+                                        command=self.select_all_areas)
+        self.select_all_btn.pack(side="left")
+        tb.ToolTip(self.select_all_btn, text="Select every area: a new effect or strength "
+                                             "then changes them all, and Delete removes them")
 
         sec = self._section(side, "Time ranges")
         sec.columnconfigure(1, weight=1)
@@ -4218,12 +4225,17 @@ class App:
         # A moving area takes a key only when its box really changes
         if rect and rect != tuple(a.rect_at(self._now())):
             a.set_at(self._now(), *rect, near=0.5 / self.info.fps)
-        a.mode = self.mode.get()
-        a.strength = self._strength_or(a.strength)
+        # A new effect or strength goes to every selected area; what was not
+        # changed (an area's own strength, when only the effect is) stays
+        new = {"mode": self.mode.get(), "strength": self._strength_or(a.strength)}
+        changed = {k: v for k, v in new.items() if getattr(a, k) != v}
         a.full = self.full.get()
-        self.area_list.delete(self.cur)
-        self.area_list.insert(self.cur, a.label(self.cur))
-        self.area_list.selection_set(self.cur)
+        for i in sorted(set(self.area_list.curselection()) | {self.cur}):
+            for k, v in (new if i == self.cur else changed).items():
+                setattr(self.areas[i], k, v)
+            self.area_list.delete(i)
+            self.area_list.insert(i, self.areas[i].label(i))
+            self.area_list.selection_set(i)
         if a.ranges:  # each range's entry says where it is
             self._refresh_ranges()
         self.schedule_redraw()
@@ -4239,6 +4251,11 @@ class App:
             self.cur = sel[0]
             self._sync_widgets()
             self.schedule_redraw()
+
+    def select_all_areas(self):
+        self.area_list.selection_set(0, "end")
+        self._area_selected(None)
+        self.schedule_redraw()  # every selected area gets a red outline
 
     def merge_selected(self):
         sel = list(self.area_list.curselection())

@@ -78,8 +78,9 @@ reinstalling uv or moving the folder.
   the window.
 - **Areas**: drag on the frame to draw the selected area, drag inside an
   area to move it, drag its edges or corners to resize it; "New area" adds
-  another. Shift+click or Ctrl+click selects several, and Delete deletes
-  them.
+  another. Shift+click or Ctrl+click selects several, "Select all" selects
+  every one; a new effect or strength then changes all the selected areas,
+  and Delete deletes them.
 - **Effect and time ranges**: each area has its own effect (blur, pixelate
   or black box), strength and time ranges. I and O put the current time in
   Start and End, and Enter adds the range. An area with no ranges is on all

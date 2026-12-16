@@ -32,8 +32,10 @@ What changed in each version. On a release, the version's section becomes the no
 - blurbox now needs Python 3.12 or newer and PyAV 19 or newer
 - `blurbox_shortcut.ps1 -Gpu` makes the shortcut (and, with `-FileType`, the double click on a project) run blurbox from a source checkout with onnxruntime-directml, so the detections' Graphics card switch works
 - AI → Find areas… is now AI → LLM search… (the toolbar's Find with AI, LLM search), and AI → Settings… is now AI → LLM settings…, right after it, since the AI menu also holds the detections that run on this PC
+- A Select all button under the list of areas selects every area, to change their effect or strength, or delete them, together
 
 **Fixed**
+- With several areas selected, a new effect or strength changes every one of them, not only one; an area keeps its own strength when only the effect changes
 - Every window of blurbox's own (LLM settings, LLM search, the detections, Merge nearby areas, ffmpeg) opens over the middle of the main window, not in the top left corner of the screen
 - A video whose tags are not in UTF-8 opens: one made by an old Apple camera, which names its track in Mac Roman, stopped blurbox with "'utf-8' codec can't decode byte"
 
