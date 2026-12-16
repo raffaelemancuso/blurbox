@@ -362,6 +362,51 @@ def test_face_stats_counts_the_areas_of_a_project_and_compares_two(video, tmp_pa
     assert Image.open(png).size == (5 * 320, 240)  # 5 frames around where they differ most
 
 
+def test_bench_detection_times_each_detection_on_the_cpu_and_the_card(video, tmp_path,
+                                                                      monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location(
+        "bench_detection", Path(__file__).parents[1] / "tools" / "bench_detection.py")
+    bd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bd)
+    used, fetched = [], []
+
+    def finder(name, score, gpu=False, say=None, kinds=()):
+        used.append((name, gpu, kinds))
+        return lambda bgr: [(100, 100, 40, 20)] if name != "PP-OCRv3" else []
+    monkeypatch.setattr(bb, "face_finder", finder)
+    monkeypatch.setattr(bb, "face_model", fetched.append)  # no download in a test
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
+    out = tmp_path / "bench"
+    assert bd.main([str(video), "--detect", "faces:yunet", "text", "objects:screens,people",
+                    "--out", str(out)]) == 0
+    # Each model fetched before the clock starts, then run on the CPU and on the card
+    assert fetched == ["YuNet", "PP-OCRv3", "YOLOX"]
+    assert used == [("YuNet", False, ()), ("YuNet", True, ()),
+                    ("PP-OCRv3", False, ()), ("PP-OCRv3", True, ()),
+                    ("YOLOX", False, ("people", "screens")), ("YOLOX", True, ("people", "screens"))]
+    # The projects, for face_stats.py to compare; none where nothing was found
+    assert sorted(p.name for p in out.iterdir()) == [
+        "clip_faces_yunet_cpu.blurbox", "clip_faces_yunet_gpu.blurbox",
+        "clip_objects_people_screens_cpu.blurbox", "clip_objects_people_screens_gpu.blurbox"]
+    rows = capsys.readouterr().out.splitlines()
+    assert rows[0].split() == ["video", "detection", "CPU", "s", "card", "s", "speed-up",
+                               "areas", "CPU", "areas", "card"]
+    assert rows[1].split()[:2] == ["clip.mp4", "faces:yunet"] and rows[1].split()[-2:] == ["1", "1"]
+    assert rows[2].split()[:2] == ["clip.mp4", "text"] and rows[2].split()[-2:] == ["0", "0"]
+    assert rows[3].split()[1] == "objects:people,screens"
+    # Without a graphics card runtime: the CPU only
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: None)
+    used.clear()
+    assert bd.main([str(video), "--detect", "faces", "--out", str(out)]) == 0
+    assert used == [("YuNet-n", False, ())]  # the face model AI > Face detection keeps
+    assert capsys.readouterr().out.splitlines()[1].split()[-4:] == ["-", "-", "1", "-"]
+    assert bd.table([("a.mp4", "text", 3.0, 1.5, 4, 4)])[1].split()[2:5] == ["3.0", "1.5", "2.0x"]
+    for bad in ("faces:foo", "text:people", "objects:cats", "plates"):
+        with pytest.raises(SystemExit) as e:
+            bd.main([str(video), "--detect", bad, "--out", str(out)])
+        assert e.value.code == 2
+
+
 def test_main_sends_subcommands_to_the_cli(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["blurbox", "find", "--help"])
     monkeypatch.setattr(bb.tk, "Tk", lambda: pytest.fail("the GUI started"))

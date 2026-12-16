@@ -12,3 +12,6 @@ docs/tos_clip.mp4
 
 # PyInstaller work files of tools/build_binary.py
 build/
+
+# Projects written by tools/bench_detection.py
+bench_detection/

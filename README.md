@@ -541,6 +541,19 @@ uv run blurbox find video.mp4 --faces -o after.blurbox   # after the change
 uv run python tools/face_stats.py before.blurbox after.blurbox --png differ.png
 ```
 
+`tools/bench_detection.py` times Face, Text and Object detection: for each
+video and detection, `blurbox find` on the CPU and then on the graphics
+card, with a table of seconds, speed-up and areas found. Its clock leaves
+out the program's start, which the timings above include, so its speed-ups
+come out higher (on a laptop video, 5.0 times for screens instead of 2.5).
+Run it after updating onnxruntime or the card's driver, or on another PC.
+It writes the projects to `bench_detection/`, for `face_stats.py` to
+compare the two runs:
+
+```sh
+uv run python tools/bench_detection.py video.mp4 --detect faces:yunet-n text objects:people,screens
+```
+
 `tools/make_screenshot.py` retakes `docs/screenshot.png` after a change to
 the interface, on a hidden desktop, so no window shows while it runs;
 `--dialogs DIR` also saves the AI settings, Find areas and Merge nearby
@@ -560,8 +573,8 @@ The tests are in four files:
   keys, seeking, projects, the AI dialog and scan with a stand-in model);
   needs a display
 - `tests/test_cli.py`: `blurbox find` and `blurbox render` with a stand-in
-  model, from the arguments to the rendered file and the exit codes, and
-  `tools/face_stats.py`
+  model, from the arguments to the rendered file and the exit codes,
+  `tools/face_stats.py` and `tools/bench_detection.py`
 
 Tests that need ffmpeg or a display are skipped when these are missing;
 `-m "not gui"` or `-m "not media"` deselects them explicitly.
