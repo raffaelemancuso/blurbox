@@ -2097,8 +2097,10 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
             if cancel.is_set():
                 return []
             got = reader.bgr(t)
-            if got is None or (samples and got[1] <= samples[-1][0]):  # past the end
+            if got is None or got[1] < t - reader.eps:  # past the end: the last frame again
                 break
+            if samples and got[1] <= samples[-1][0]:  # a dropped frame: the same one again
+                continue
             boxes = detected_boxes(detect, got[0], scale, info.width, info.height)
             samples.append((got[1], boxes))
             if found:

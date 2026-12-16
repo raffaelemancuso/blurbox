@@ -871,6 +871,22 @@ def test_find_faces_looks_at_every_frame_and_makes_moving_areas(media, monkeypat
 
 
 @pytest.mark.media
+def test_find_faces_goes_on_after_a_dropped_frame_to_the_end_of_the_clip(tmp_path, monkeypatch):
+    import threading
+    video = tmp_path / "dropped.mp4"  # a phone's variable frame rate: frames missing
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=4",
+           "-vf", r"select='not(between(n,20,22)+eq(n,60)+eq(n,61))'",
+           "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", video)
+    monkeypatch.setattr(bb, "face_finder",
+                        lambda name, score, **_: lambda bgr: [(100, 100, 40, 40)])
+    seen = []
+    info = bb.probe(video)
+    (rect, rng, keys), = bb.find_faces(video, info, "YuNet", threading.Event(), lambda p: None,
+                                       lambda t, boxes: seen.append(t))
+    assert seen[-1] > info.duration - 0.1 and rng[1] >= info.duration - 0.05
+
+
+@pytest.mark.media
 def test_find_faces_follows_a_face_it_misses_for_up_to_a_second(media, tmp_path, monkeypatch):
     import threading
     video = tmp_path / "curve.mp4"
