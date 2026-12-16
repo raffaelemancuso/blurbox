@@ -786,6 +786,14 @@ def test_scan_adds_areas_with_ranges_or_always_on_for_the_current_frame(app, mon
     assert len(app.areas) == 3 and all(a.ranges == [] for a in app.areas[1:])
 
 
+def test_a_scan_that_ends_leaves_the_area_being_edited_selected(app, monkeypatch):
+    add_areas(app, [10, 40])
+    app.select_area(0)  # its Start and End being typed while the scan runs
+    scan(app, monkeypatch, lambda img, p, s: [(200, 100, 30, 30)], None)
+    assert len(app.areas) == 3 and app.cur == 0 and app.area_list.curselection() == (0,)
+    assert app.area_list.size() == 3
+
+
 def test_scan_error_and_cancel_add_nothing(app, dialogs, monkeypatch):
     def boom(img, p, s):
         raise RuntimeError("bad key")

@@ -5033,7 +5033,10 @@ class App:
             for (x, y, w, h), rng, keys in result:
                 self.areas.append(Area(x, y, w, h, self.scan_mode, ranges=[rng] if rng else [],
                                        keys=keys))
-            self.select_area(first)
+            if self.cur is None:
+                self.select_area(first)
+            else:  # an area is being edited: it stays selected
+                self._refresh_areas()
             n = len(result)
             self.status.set(f"The AI found {n} area{'s' * (n != 1)}: check them, "
                             "then adjust or delete any.")
