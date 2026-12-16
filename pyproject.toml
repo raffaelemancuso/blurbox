@@ -6,11 +6,11 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Raffaele Mancuso" }]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 # Keep in sync with the inline metadata at the top of blurbox.py,
 # which `uv run --script` and the Windows shortcut use
 dependencies = [
-    "av>=18",
+    "av>=19",
     "darkdetect>=0.8",
     "numpy>=2",
     "opencv-python-headless>=5.1",
@@ -27,7 +27,6 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",

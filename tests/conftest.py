@@ -62,7 +62,8 @@ def moving_video(path: Path) -> list[tuple]:
     frames, truth = moving_frames()
     with av.open(str(path), "w") as c:
         s = c.add_stream("libx264", rate=10)
-        s.width, s.height, s.pix_fmt, s.options = 320, 240, "yuv444p", {"qp": "0"}
+        cc = s.codec_context
+        cc.width, cc.height, cc.pix_fmt, cc.options = 320, 240, "yuv444p", {"qp": "0"}
         for _, img in frames:
             for p in s.encode(av.VideoFrame.from_ndarray(img, format="gray").reformat(
                     format="yuv444p")):

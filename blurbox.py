@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.11"
-# dependencies = ["av>=18", "darkdetect>=0.8", "numpy>=2", "opencv-python-headless>=5.1",
+# requires-python = ">=3.12"
+# dependencies = ["av>=19", "darkdetect>=0.8", "numpy>=2", "opencv-python-headless>=5.1",
 #                 "pillow>=10", "tkinterdnd2>=0.7", "ttkbootstrap>=2.2.3"]
 # ///
 """Cover fixed areas of a video with a black box, a blur or pixelation, each
@@ -637,7 +637,7 @@ def encoder_works(encoder: str, pix_fmt: str) -> bool:
                             str(out)], capture_output=True, timeout=20, check=True,
                            creationflags=NO_WINDOW)
             with av.open(str(out)) as c:
-                got = c.streams.video[0].format
+                got = c.streams.video[0].codec_context.format
         except (OSError, subprocess.SubprocessError, av.FFmpegError, ValueError, IndexError):
             return False
     return (got.components[0].bits >= want.components[0].bits
@@ -2117,11 +2117,12 @@ class FrameReader:
         self.frames = None  # decode iterator, positioned after recent[-1]
 
     def _open(self):
-        # Tags in another encoding (an Apple camera's in Mac Roman) would stop it
-        self.container = av.open(str(self.path), metadata_errors="replace")
+        # Tags in another encoding (an Apple camera's in Mac Roman) open too:
+        # PyAV 19 reads every tag as UTF-8 with surrogateescape
+        self.container = av.open(str(self.path))
         self.stream = next(s for s in self.container.streams.video
                            if not s.disposition & av.stream.Disposition.attached_pic)
-        self.stream.thread_type = "AUTO"
+        self.stream.codec_context.thread_type = "AUTO"
 
     def close(self):
         self.container.close()

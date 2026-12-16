@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.11", "3.14"]
+        python: ["3.12", "3.14"]
     runs-on: ${{ matrix.os }}
     env:
       # uv's own Python builds include Tk, which the GUI tests need
