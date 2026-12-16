@@ -49,7 +49,7 @@ def test_find_writes_a_project_the_gui_reads(video, asked, tmp_path):
     assert run("find", video) == 0
     _, areas, candidates = bb.read_project(video.parent / "clip.blurbox")
     assert len(areas) == 1 and areas[0].mode == "blur"
-    assert areas[0].ranges == [pytest.approx((0.0, 2.75))]
+    assert areas[0].ranges == [pytest.approx((0.0, 3.0))]
     assert candidates[0].resolve() == video.resolve()
     assert [p for p, s in asked] == [bb.AI_PRESETS["Faces"]] * 6  # one frame every 0.5 s
     # At one time: areas always on

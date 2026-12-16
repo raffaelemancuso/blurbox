@@ -1362,11 +1362,11 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
     the next piece starts at the last box of the one before, so the object
     is covered on its way between them. Each area covers its track's boxes
     plus a margin of `grow` times their size on every side, from half a
-    step before its first sample to half a step after its last: (rect,
-    (start, end)). With `moving`, a track is never
-    split, and comes with its keys, (t, x, y, w, h) per box plus the margin,
-    to move with its object: (rect, (start, end), keys), no keys for a track
-    of one box."""
+    step before its first sample to half a step after its last (the end of
+    the video, if it is in the last sample): (rect, (start, end)). With
+    `moving`, a track is never split, and comes with its keys, (t, x, y, w,
+    h) per box plus the margin, to move with its object: (rect, (start,
+    end), keys), no keys for a track of one box."""
     def margin(b: Rect) -> Rect:
         x, y, w, h = b
         mx, my = round(w * grow), round(h * grow)
@@ -1408,9 +1408,13 @@ def merge_detections(samples: list[tuple[float, list[Rect]]], step: float, durat
         open_ = still_open + [{"boxes": [b], "times": [t], "first": t, "last": t}
                               for j, b in enumerate(boxes) if j not in match.values()]
     areas = []
+    last = max((t for t, _ in samples), default=0.0)
     for tr in done + open_:
         rect = margin(_union(tr["boxes"]))
-        rng = (max(tr["first"] - step / 2, 0.0), min(tr["last"] + step / 2, duration))
+        # No sample comes after the last one, though up to a step is left of the video
+        end = (duration if tr["last"] == last and last + step >= duration - 1e-6
+               else tr["last"] + step / 2)
+        rng = (max(tr["first"] - step / 2, 0.0), min(end, duration))
         if moving:
             keys = [(t, *margin(b)) for t, b in zip(tr["times"], tr["boxes"])]
             areas.append((rect, rng, keys if len(keys) > 1 else []))

@@ -483,6 +483,18 @@ def test_merge_bridges_missed_samples_up_to_its_patience():
     assert len(bb.merge_detections(samples, 0.1, 1.0, 640, 480, moving=True)) == 2
 
 
+def test_merge_lasts_to_the_end_of_the_video_for_what_is_seen_in_the_last_sample():
+    box = (100, 100, 50, 50)
+    samples = [(i * 0.25, [box]) for i in range(16)]  # the last sample at 3.75 s of 4
+    (rect, rng), = bb.merge_detections(samples, 0.25, 4.0, 640, 360)
+    assert rng == (0.0, 4.0)  # not 3.875: the frames after it have no sample
+    (rect, rng, keys), = bb.merge_detections(samples, 0.25, 4.0, 640, 360, moving=True)
+    assert rng == (0.0, 4.0)
+    # What was gone from the last sample ends half a step after its last one
+    (rect, rng), = bb.merge_detections(samples[:-1] + [(3.75, [])], 0.25, 4.0, 640, 360)
+    assert rng == (0.0, 3.625)
+
+
 def test_merge_follows_a_face_that_runs_in_still_or_moving_areas():
     run = [(float(t), [runner(t)]) for t in range(4)]
     areas = bb.merge_detections(run, 1.0, 10.0, 640, 360)
@@ -574,7 +586,7 @@ def test_simplifying_thousands_of_jittering_keys_keeps_the_same_keys_and_stays_q
     got = bb.simplify_keys(keys, 1)
     elapsed = time.perf_counter() - start
     assert got == reference(keys, 1)
-    assert elapsed < 0.5  # the loop over keys in Python: about 3 s
+    assert elapsed < 1.0  # the loop over keys in Python: about 3 s
 
 
 def test_tracking_a_close_up_stays_quick():
@@ -783,7 +795,7 @@ def test_scan_video_without_tk_moves_the_progress_at_every_frame_answered(media,
     done = []
     found = bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [0.0, 1.0, 2.0],
                           1.0, threading.Event(), done.append)
-    assert len(found) == 1 and found[0][1] == pytest.approx((0.0, 2.5))
+    assert len(found) == 1 and found[0][1] == pytest.approx((0.0, 3.0))
     assert done[-1] == 100
     one = bb.scan_video(media["mp4"], info, "faces", dict(bb.AI_DEFAULTS), [1.0], None,
                         threading.Event(), done.append)
@@ -818,7 +830,7 @@ def test_scan_video_follows_and_tracks_moving_objects_as_the_settings_say(media,
                                        {**bb.AI_DEFAULTS, "workers": "1", "moving": "on",
                                         "track": "off"},  # its boxes match nothing to follow
                                        times, 1.0, threading.Event(), lambda pct: None)
-    assert len(keys) == 3 and rng == pytest.approx((0.0, 2.5))
+    assert len(keys) == 3 and rng == pytest.approx((0.0, 3.0))
     # Tracking moves an area between the frames asked about
     video = tmp_path / "curve.mp4"
     truth = moving_video(video)

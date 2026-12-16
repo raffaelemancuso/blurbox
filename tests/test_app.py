@@ -779,7 +779,7 @@ def test_scan_adds_areas_with_ranges_or_always_on_for_the_current_frame(app, mon
     scan(app, monkeypatch, fake, 1.0)
     assert calls == [(app.info.width, app.info.height)] * 3  # samples at 0, 1, 2 s
     a = app.areas[-1]
-    assert a.mode == "blur" and a.ranges == [(0.0, 2.5)]
+    assert a.mode == "blur" and a.ranges == [(0.0, 3.0)]  # seen in the last frame: to the end
     assert a.x <= 10 and a.y <= 10 and a.w >= 40 and a.h >= 40
     assert app.cur == 0 and "1 area" in app.status.get()
     scan(app, monkeypatch, lambda img, p, s: [(10, 10, 40, 40), (200, 100, 30, 30)], None)
