@@ -4860,7 +4860,8 @@ class App:
                     ev[1]()
         except queue.Empty:
             pass
-        self.poll_after = self.root.after(POLL_MS, self._poll)
+        finally:  # an error in one event (Tk reports it) never stops the ones after it
+            self.poll_after = self.root.after(POLL_MS, self._poll)
 
     def _frame_arrived(self, gen: int, result):
         # Only the latest request is shown, except while scrubbing, where
@@ -4935,7 +4936,8 @@ class App:
         self._set_busy(False)
         self.proc = None
         if self.cancelled:
-            out.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # a player may hold it open
+                out.unlink(missing_ok=True)
             self.progress["value"] = 0
             self.status.set("Cancelled.")
         elif rc == 0:

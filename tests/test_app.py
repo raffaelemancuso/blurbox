@@ -1370,6 +1370,23 @@ def test_quitting_while_exporting_still_asks_to_save_and_removes_the_half_writte
             a.close()
 
 
+def test_one_event_that_fails_never_stops_the_ones_after_it(app, tmp_path):
+    def in_use():
+        raise OSError("The file is in use")
+    app.events.put(("call", in_use))
+    pump(app)
+    done = []
+    app.events.put(("call", lambda: done.append(1)))  # frames, progress, the end of jobs
+    pump(app)
+    assert done == [1]
+    # A cancelled export whose half-written video a player holds open
+    held = tmp_path / "held"
+    held.mkdir()  # cannot be unlinked, as a file open elsewhere on Windows
+    app.cancelled = True
+    app._finished(1, "", held)
+    assert app.status.get() == "Cancelled."
+
+
 # Merging areas --------------------------------------------------------------
 
 def add_areas(app, xs):
