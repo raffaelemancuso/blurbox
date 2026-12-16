@@ -270,10 +270,9 @@ def test_whole_frame(app, dialogs):
     assert rect(app, 0) == (100, 60, 80, 60)
     app.full.set(True)
     app.delete_area()  # leaves the drawn area 2
-    dialogs["save_as"] = None  # Render: stop at the file dialog, validation passed
     app.new_area()
     app.full.set(True)  # never drawn, yet renderable
-    app.render()
+    app.render().destroy()  # the Export window opens
     assert dialogs["errors"] == []
 
 
@@ -494,24 +493,66 @@ def test_unsaved_changes_are_asked_about_before_they_are_lost(app, dialogs, tmp_
 
 def test_render_reports_what_stops_it(app, dialogs, monkeypatch, tmp_path):
     app.new_area()
-    app.render()
+    assert app.render() is None  # no Export window
     assert dialogs["errors"] == ["Area 1 has not been drawn: draw or delete it."]
     app.full.set(True)
-    # A process that cannot start: the window must not stay "Rendering…"
+    # A process that cannot start: the window must not stay "Exporting…"
     def cannot_start(*a, **k):
         raise OSError(206, "The filename or extension is too long")
     monkeypatch.setattr(bb, "run_ffmpeg", cannot_start)
-    dialogs["save_as"] = str(tmp_path / "out.mp4")
-    app.render()
+    w = app.render()
+    w.out.set(str(tmp_path / "out.mp4"))
+    w._export()
     end = time.time() + 5
     while app.working and time.time() < end:
         pump(app)
     assert not app.working and str(app.render_btn.cget("state")) == "normal"
     assert any("too long" in e for e in dialogs["errors"])
     monkeypatch.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")
-    dialogs["save_as"] = None
-    app.render()
+    assert app.render() is None
     assert not app.working and "ffmpeg 9" in dialogs["errors"][-1]
+
+
+def test_export_opens_a_window_with_every_option_and_writes_the_video(app, dialogs, tmp_path):
+    app.new_area()
+    app.full.set(True)
+    # The toolbar has Export… where GPU, Quality and Render… were
+    texts = {c.cget("text") for c in app.render_btn.master.winfo_children() if "text" in c.configure()}
+    assert "Export…" in texts and not texts & {"GPU", "Quality", "Render…"}
+    w = app.render()
+    assert isinstance(w, bb.ExportWindow) and w.title() == "Export"
+    assert w.out.get() == str(app.default_output())
+    assert w.crf_box.cget("textvariable") == str(app.crf)
+    assert w.gpu_box.cget("variable") == str(app.gpu)
+    # What the file chosen converts or leaves out shows as it changes
+    w.out.set(str(tmp_path / "out.webm"))
+    pump(app)
+    assert "VP9" in w.notes.cget("text")
+    # Browse… asks where, starting from the file in the box
+    dialogs["save_as"] = str(tmp_path / "chosen.mkv")
+    w._browse()
+    assert w.out.get() == str(tmp_path / "chosen.mkv")
+    # Never over the input video, nor with a quality that is not a number
+    w.out.set(str(app.video))
+    w._export()
+    assert "other than the input" in dialogs["errors"][-1] and w.winfo_exists()
+    w.out.set(str(tmp_path / "out.mp4"))
+    app.crf.set("x")
+    w._export()
+    assert "whole number" in dialogs["errors"][-1] and not app.working
+    # A file that exists is replaced only if you say so
+    app.crf.set("30")
+    (tmp_path / "out.mp4").write_bytes(b"old")
+    dialogs["yes"] = False
+    w._export()
+    assert not app.working and (tmp_path / "out.mp4").read_bytes() == b"old"
+    dialogs["yes"] = True
+    w._export()
+    assert app.working and not w.winfo_exists() and "Exporting" in app.status.get()
+    end = time.time() + 30
+    while app.working and time.time() < end:
+        pump(app)
+    assert not app.working and (tmp_path / "out.mp4").stat().st_size > 1000
 
 
 def test_a_project_dropped_or_given_at_start_opens_as_a_project(app, dialogs, tk_root,
@@ -1193,9 +1234,7 @@ def test_a_scan_and_a_render_never_run_together(app, dialogs, media, monkeypatch
     app.new_area()
     app.set_rect(10, 10, 50, 50)
     app.start_scan("faces", dict(bb.AI_DEFAULTS), 1.0, "blur")
-    dialogs["save_as"] = str(tmp_path / "out.mp4")
-    app.render()
-    assert "Rendering" not in app.status.get()  # no render while the scan runs
+    assert app.render() is None and "Exporting" not in app.status.get()  # not while it scans
     assert app.open_video(str(media["mkv"])) is False  # nor another video
     app.open_project(str(tmp_path / "missing.json"))
     assert app.video == media["mp4"]
@@ -1256,7 +1295,8 @@ def test_shift_click_selects_areas_delete_removes_them_and_ctrl_z_brings_them_ba
 
 @pytest.mark.parametrize("open_window", [
     lambda app: bb.MergeWindow(app), lambda app: bb.AiSettingsWindow(app),
-    lambda app: bb.FaceWindow(app, "objects")], ids=["merge", "llm_settings", "objects"])
+    lambda app: bb.FaceWindow(app, "objects"), lambda app: bb.ExportWindow(app)],
+    ids=["merge", "llm_settings", "objects", "export"])
 def test_a_window_opens_over_the_middle_of_the_main_window(app, open_window):
     # Not in the top left corner of the screen, where Windows puts a new window
     app.root.geometry("900x700+150+100")

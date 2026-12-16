@@ -17,9 +17,9 @@ empty folder, not yours: the images show the defaults, never your API key.
 Usage:
     uv run python tools/make_screenshot.py [--dialogs DIR]
 
---dialogs DIR also saves AI > LLM settings, AI > LLM search and Area > Merge
-nearby areas, opened over the same three areas, as ai_settings.png,
-find_areas.png and merge_nearby.png in DIR.
+--dialogs DIR also saves AI > LLM settings, AI > LLM search, Area > Merge
+nearby areas and File > Export, opened over the same three areas, as
+llm_settings.png, llm_search.png, merge_nearby.png and export.png in DIR.
 """
 
 import argparse
@@ -46,9 +46,10 @@ AREAS = [
     ("black", 20, (745, 328, 170, 52), []),  # the chinchilla's eyes
 ]
 SELECTED = 1  # the blurred one: its ranges show in red on the timeline
-DIALOGS = [("ai_settings.png", lambda app: bb.AiSettingsWindow(app)),
-           ("find_areas.png", lambda app: bb.AiWindow(app)),
-           ("merge_nearby.png", lambda app: bb.MergeWindow(app))]
+DIALOGS = [("llm_settings.png", lambda app: bb.AiSettingsWindow(app)),
+           ("llm_search.png", lambda app: bb.AiWindow(app)),
+           ("merge_nearby.png", lambda app: bb.MergeWindow(app)),
+           ("export.png", lambda app: app.render())]
 
 user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
 
@@ -95,8 +96,8 @@ def save(image: Image.Image, path: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dialogs", type=Path, metavar="DIR",
-                        help="also save the LLM settings, LLM search and Merge nearby "
-                             "areas windows as images in DIR")
+                        help="also save the LLM settings, LLM search, Merge nearby areas "
+                             "and Export windows as images in DIR")
     args = parser.parse_args()
     if not CLIP.is_file():
         sys.exit(f"{CLIP} is missing: see the top of {Path(__file__).name} to make it.")

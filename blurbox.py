@@ -2537,8 +2537,8 @@ class FfmpegWindow(Dialog):
             out = app.default_output(self.suffix.get())
             cmd, notes = app.render_command(out)
             self.command = shell_command(cmd)
-            line(f"  Exactly what Render runs for the current areas, writing to the default file")
-            line(f"  (Render asks where to save; the command then uses the file you choose):")
+            line(f"  Exactly what Export runs for the current areas, writing to the default file")
+            line(f"  (the Export window says where; the command then uses the file you choose):")
             line(f"  {out}")
             line("  -progress pipe:1 -nostats feed the progress bar; without them ffmpeg prints")
             line("  its usual status line instead.")
@@ -3188,6 +3188,80 @@ class FaceWindow(Dialog):
         self.app.start_faces(name, mode, scale, score, self.gpu.get(), self.what, kinds)
 
 
+class ExportWindow(Dialog):
+    """File > Export…: where to write the covered video, its quality, whether
+    the graphics card encodes it, and what the file chosen converts or
+    leaves out; Export writes it in the background."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Export")
+        self.transient(app.root)
+        body = tb.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        row = grid_rows(body)
+        self.out = tk.StringVar(value=str(app.default_output()))
+        where = tb.Frame(body)
+        tb.Entry(where, textvariable=self.out, width=52).pack(side="left", fill="x", expand=True)
+        tb.Button(where, text="Browse…", bootstyle="secondary-outline",
+                  command=self._browse).pack(side="left", padx=(6, 0))
+        row("File", where)
+        quality = tb.Frame(body)
+        self.crf_box = tb.Spinbox(quality, from_=0, to=63, width=4, textvariable=app.crf)
+        self.crf_box.pack(side="left")
+        tb.Label(quality, text="CRF: lower, better quality and a bigger file; 22 to 24 is "
+                               "usually enough for HEVC", wraplength=380,
+                 justify="left").pack(side="left", padx=(6, 0))
+        row("Quality", quality, sticky="w")
+        self.gpu_box = tb.Checkbutton(body, variable=app.gpu, bootstyle="round-toggle",
+                                      text="Encode on the graphics card (NVIDIA or Intel)",
+                                      command=self._show_notes)
+        row("Graphics card", self.gpu_box, sticky="w")
+        row(None, tb.Label(body, text="Many times faster, but at the same Quality the file "
+                                      "comes out bigger. Without a graphics card that can, the "
+                                      "CPU encodes.", bootstyle="secondary", wraplength=430,
+                           justify="left"), sticky="w")
+        row(None, tb.Separator(body), column=0, columnspan=2, pady=8)
+        self.notes = tb.Label(body, wraplength=520, justify="left")
+        row(None, self.notes, column=0, columnspan=2, sticky="w")
+        buttons = tb.Frame(body)
+        row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        tb.Button(buttons, text="Close", bootstyle="secondary",
+                  command=self.destroy).pack(side="right")
+        tb.Button(buttons, text="Export", icon="box-arrow-up-right", bootstyle="primary",
+                  command=self._export).pack(side="right", padx=(0, 6))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.out.trace_add("write", lambda *_: self._show_notes())
+        self._show_notes()
+
+    def _show_notes(self):
+        """What the file chosen keeps, converts or leaves out."""
+        try:
+            _, notes = self.app.render_command(Path(self.out.get().strip() or "covered.mp4"))
+        except (ValueError, KeyError) as e:
+            notes = [str(e)]
+        self.notes.config(text="About this file:\n" + "\n".join(f"• {n}" for n in notes)
+                          if notes else "The file keeps the video's codec, bit depth and "
+                                        "colours, and every audio track, subtitle and chapter.")
+
+    def _browse(self):
+        now = Path(self.out.get().strip() or self.app.default_output())
+        out = filedialog.asksaveasfilename(
+            title="Export covered video as", initialdir=now.parent, initialfile=now.name,
+            defaultextension=now.suffix or ".mp4", filetypes=OUTPUT_TYPES)
+        if out:
+            self.out.set(out)
+
+    def _export(self):
+        out = self.out.get().strip()
+        if not out:
+            messagebox.showerror("Export", "Choose where to write the covered video.")
+        elif self.app.start_render(Path(out)):
+            self.destroy()
+
+
 class App:
     def __init__(self, root: tk.Tk, path: str | None = None):
         self.root = root
@@ -3339,19 +3413,11 @@ class App:
             w.pack(side="left")
             tb.ToolTip(w, text=tip)
 
-        self.render_btn = tb.Button(top, text="Render…", icon="box-arrow-up-right",
+        self.render_btn = tb.Button(top, text="Export…", icon="box-arrow-up-right",
                                     bootstyle="primary", command=self.render)
         self.render_btn.pack(side="right")
-        tb.ToolTip(self.render_btn, text="Write the covered video with ffmpeg")
-        crf = tb.Spinbox(top, from_=0, to=63, width=4, textvariable=self.crf)
-        crf.pack(side="right", padx=(4, 10))
-        tb.ToolTip(crf, text="CRF: lower = better quality and a bigger file")
-        tb.Label(top, text="Quality").pack(side="right")
-        gpu = tb.Checkbutton(top, text="GPU", variable=self.gpu, bootstyle="round-toggle")
-        gpu.pack(side="right", padx=(0, 10))
-        tb.ToolTip(gpu, text="Encode the video on the graphics card (NVIDIA or Intel): many "
-                             "times faster, but at the same Quality the file comes out bigger. "
-                             "Without a graphics card that can, the CPU encodes")
+        tb.ToolTip(self.render_btn, text="Write the covered video: the file, its quality and "
+                                         "the graphics card are chosen in the Export window")
         tb.Separator(top, orient="vertical").pack(side="right", fill="y", padx=8, pady=4)
         # The ffmpeg command is in Tools → ffmpeg…
         b = tb.Button(top, icon="moon-stars", icon_only=True, bootstyle="ghost",
@@ -3547,7 +3613,7 @@ class App:
         file.add_command(label="Save project as…", accelerator="Ctrl+Shift+S",
                          command=lambda: self.save_project(ask=True))
         file.add_separator()
-        file.add_command(label="Render…", command=self.render)
+        file.add_command(label="Export…", command=self.render)
         file.add_separator()
         file.add_command(label="Quit", command=self.close)
         menu.add_cascade(label="File", menu=file)
@@ -4557,39 +4623,44 @@ class App:
         return render_command(self.video, self.info, self.areas, out, int(self.crf.get()),
                               self.gpu.get())
 
-    def render(self):
+    def render(self) -> "ExportWindow | None":
+        """File > Export…: the Export window, if the video can be exported
+        now; otherwise None, after saying why."""
         if self._refuse_while_working():
-            return
+            return None
         try:
             self.check_renderable()
         except ValueError as e:
-            messagebox.showerror("Cannot render", str(e))
-            return
+            messagebox.showerror("Cannot export", str(e))
+            return None
         if problem := ffmpeg_unsupported():
-            messagebox.showerror("Cannot render", problem)
-            return
-        default = self.default_output()
-        out = filedialog.asksaveasfilename(
-            title="Save covered video as", initialdir=self.video.parent,
-            initialfile=default.name, defaultextension=default.suffix, filetypes=OUTPUT_TYPES)
-        if not out:
-            return
-        out = Path(out)
-        if out.resolve() == self.video.resolve():
-            messagebox.showerror("Cannot render", "Choose a file other than the input video.")
-            return
+            messagebox.showerror("Cannot export", problem)
+            return None
+        return ExportWindow(self)
 
-        cmd, notes = self.render_command(out)
-        if notes and not messagebox.askokcancel(
-                "Render", "About this output:\n\n" + "\n".join(f"• {n}" for n in notes)
-                + "\n\nRender anyway?"):
-            return
+    def start_render(self, out: Path) -> bool:
+        """Write the covered video to `out` in the background, as the Export
+        window was left; False, after saying why, if it cannot."""
+        if self._refuse_while_working():
+            return False
+        if out.resolve() == self.video.resolve():
+            messagebox.showerror("Cannot export", "Choose a file other than the input video.")
+            return False
+        try:
+            cmd, _ = self.render_command(out)
+        except ValueError as e:
+            messagebox.showerror("Cannot export", str(e))
+            return False
+        if out.exists() and not messagebox.askyesno(
+                "Export", f"{out.name} already exists in {out.parent}. Replace it?"):
+            return False
         self.cancelled = False
         self.progress["value"] = 0
-        self.status.set("Rendering…")
+        self.status.set("Exporting…")
         self._set_busy(True)
         threading.Thread(target=self._run_ffmpeg, args=(cmd, out, self.info.duration),
                          daemon=True).start()
+        return True
 
     def _run_ffmpeg(self, cmd, out, duration):
         try:
