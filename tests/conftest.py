@@ -21,14 +21,15 @@ def ffmpeg(*args):
 
 @pytest.fixture(scope="session")
 def face_models(tmp_path_factory) -> Path:
-    """A settings folder with the face models, downloaded once a session
-    (8 MB); the tests that need them are skipped without a network."""
+    """A settings folder with the face models and the text one, downloaded
+    once a session (10 MB); the tests that need them are skipped without a
+    network."""
     folder = tmp_path_factory.mktemp("models_cfg")
     with pytest.MonkeyPatch.context() as m:
         m.setenv("APPDATA", str(folder))
         m.setenv("XDG_CONFIG_HOME", str(folder))
         try:
-            for name in bb.FACE_MODELS:
+            for name in [*bb.FACE_MODELS, bb.TEXT_MODEL]:
                 bb.face_model(name)
         except OSError as e:
             pytest.skip(f"cannot download the face models: {e}")

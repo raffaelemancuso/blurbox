@@ -119,6 +119,42 @@ def test_find_faces_on_this_pc_with_the_saved_choices_or_the_options(video, aske
     assert "no face" in capsys.readouterr().err.lower()
 
 
+def test_find_text_on_this_pc_with_the_saved_choices_or_the_options(video, asked, monkeypatch,
+                                                                    capsys):
+    used = []
+
+    def finder(name, score, gpu=False, say=None):
+        used.append((name, score, gpu))
+        return lambda bgr: [(100, 100, 40, 20)]
+    monkeypatch.setattr(bb, "face_finder", finder)
+    project = video.parent / "clip.blurbox"
+
+    def area():
+        [a] = bb.read_project(project)[1]
+        return a.mode, (a.x, a.y, a.w, a.h)
+    assert run("find", video, "--text") == 0  # at first blur, 1.2 times, 0.6
+    assert used == [("PP-OCRv3", 0.6, False)] and asked == []
+    assert area() == ("blur", (96, 98, 48, 24))
+    # The choices AI > Text detection saved, not Face detection's
+    bb.save_settings({**bb.load_settings(), "text_effect": "black", "text_box_size": 1.5,
+                      "text_score": 0.4, "face_effect": "pixelate", "face_box_size": 2.0})
+    assert run("find", video, "--text", "--force") == 0
+    assert used[-1] == ("PP-OCRv3", 0.4, False) and area() == ("black", (90, 95, 60, 30))
+    # The options
+    assert run("find", video, "--text", "--box-size", "2", "--least-score", "0.5",
+               "--effect", "pixelate", "--gpu", "--force") == 0
+    assert used[-1] == ("PP-OCRv3", 0.5, True) and area() == ("pixelate", (80, 90, 80, 40))
+    assert run("find", video, "--text", "--faces", "--force") == 2  # one or the other
+    assert run("find", video, "--text", "--every", "1", "--force") == 2  # every frame already
+    assert run("render", video, "--text") == 0  # found and covered in one go
+    assert (video.parent / "clip_covered.mp4").stat().st_size > 0
+    monkeypatch.setattr(bb, "face_finder", lambda name, score, **_: lambda bgr: [])
+    project.unlink()
+    capsys.readouterr()
+    assert run("find", video, "--text") == 3 and not project.exists()
+    assert "no text" in capsys.readouterr().err.lower()
+
+
 def test_bad_arguments_exit_2_before_asking(video, asked, monkeypatch):
     monkeypatch.chdir(video.parent)  # where a relative -o would land
     monkeypatch.setattr(bb, "face_finder", lambda *a: pytest.fail("looked for faces"))

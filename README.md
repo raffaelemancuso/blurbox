@@ -2,7 +2,8 @@
 
 A small desktop tool to hide parts of a video, such as faces, number plates
 or personal data. Let a face detector on your PC find every face
-([Face detection](#face-detection)), let an AI model find anything you
+([Face detection](#face-detection)), a text detector every piece of writing
+([Text detection](#text-detection)), let an AI model find anything you
 describe ([Finding areas with AI](#finding-areas-with-ai)), or draw the
 rectangles yourself. Then cover each area with a black box, a blur or pixelation, all
 the time or only during chosen time ranges. It is a GUI around ffmpeg and
@@ -374,6 +375,33 @@ that takes frames of any size, and finds the same faces to the pixel.
 YOLOv9t-face, 7 MB, is from
 [lindevs/yolov9-face](https://github.com/lindevs/yolov9-face) (MIT).
 
+## Text detection
+
+**AI → Text detection…** does for writing what Face detection does for
+faces, with a text detector on this PC: every piece of text it finds, at
+every frame, becomes an area that moves with it. It has the same Effect,
+Box size, Least score (0.6 by default) and Graphics card choices, kept apart
+from Face detection's.
+
+It finds text of any kind and cannot tell a name from a shop sign, so it
+covers both: use it for documents, screens and signs, then delete the areas
+you want to keep (the [Finding areas with AI](#finding-areas-with-ai)
+searches "Personal data (text)" and "Screens and documents" ask a vision model
+instead, which can tell them apart). In a test it boxed every word of a
+program's window and each line of a document down to 10-pixel print, and
+followed them as the camera panned: 110 pieces of text in a 10-second 720p
+clip, in 49 s on the CPU and 32 s on the graphics card. A sports video is
+harder: on the 24-second 1080p basketball video above it covered the
+numbers on the shirts only now and then, put boxes on a bench and on the
+wall's lettering, and half of its 336 areas lasted less than half a second.
+That took 259 s on the CPU and 159 s on the graphics card, with the same
+areas.
+
+The model, 2.4 MB, is PaddleOCR's PP-OCRv3 text detector, as
+[OpenCV's model zoo](https://huggingface.co/opencv/text_detection_ppocr)
+publishes it (Apache-2.0); blurbox downloads it the first time, as the face
+models.
+
 ## Command line
 
 The same work without the window, for scripts or a folder of videos:
@@ -383,6 +411,7 @@ blurbox find video.mp4 --look-for faces       # asks the AI, writes video.blurbo
 blurbox render video.blurbox                  # writes video_covered.mp4
 blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
 blurbox render video.mp4 --faces              # Face detection on this PC, no AI model
+blurbox render video.mp4 --text               # Text detection on this PC, no AI model
 ```
 
 `find` writes a project, which `render` renders and the window opens: open it
@@ -409,11 +438,15 @@ frame, so it takes no `--every`, `--at` or AI model options. With `--gpu`,
 the model runs on the graphics card (it needs `blurbox[gpu]`, see Face
 detection), whatever the window was left with.
 
+`--text` finds the text as [Text detection](#text-detection) does, with the
+same `--box-size`, `--least-score` (at first 0.6), `--effect` and `--gpu`,
+taking the options left out from AI → Text detection.
+
 `render` writes next to the video unless `-o` says where, `--quality`
 sets the CRF, and `--gpu` encodes on the graphics card (see Output), and
-with `--faces` finds the faces on it too. A
+with `--faces` or `--text` finds them on it too. A
 video given to `render` takes the same options as `find`, but needs
-`--look-for`, `--prompt` or `--faces`.
+`--look-for`, `--prompt`, `--faces` or `--text`.
 Neither command replaces an existing file without `--force`. Progress goes to
 the error output; `blurbox find --help` and `blurbox render --help` list
 every option.

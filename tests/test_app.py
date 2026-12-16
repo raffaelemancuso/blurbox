@@ -846,6 +846,47 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     w.destroy()
 
 
+def test_text_detection_covers_the_writing_with_its_own_choices(app, dialogs, monkeypatch):
+    names = []
+
+    def finder(name, score, gpu=False, say=None):
+        names.append((name, score, gpu))
+        return lambda bgr: [(10, 20, 40, 10)]
+    monkeypatch.setattr(bb, "face_finder", finder)
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
+    bar = app.root.nametowidget(app.root["menu"])
+    ai = app.root.nametowidget(bar.entrycget(
+        next(i for i in range(bar.index("end") + 1) if bar.entrycget(i, "label") == "AI"),
+        "menu"))
+    item = next(i for i in range(ai.index("end") + 1)
+                if ai.type(i) == "command" and ai.entrycget(i, "label") == "Text detection…")
+
+    def window():
+        ai.invoke(item)
+        return next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
+    w = window()
+    assert w.title() == "Text detection" and w.detector.get() == "PP-OCRv3"
+    assert (w.scale.get(), w.score.get(), w.mode.get(), w.gpu.get()) == (
+        "1.2", "0.6", bb.MODES["blur"], False)
+    w.mode.set(bb.MODES["black"])
+    w.scale.set("1.5")
+    w.score.set("0.4")
+    w.gpu.set(True)
+    w._find()
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    assert names == [("PP-OCRv3", 0.4, True)] and not w.winfo_exists()
+    a, = app.areas
+    assert a.mode == "black" and a.rect_at(1.0) == (0, 18, 60, 15)  # the text times 1.5
+    w = window()  # starts from the choices of the last search for text
+    assert (w.mode.get(), w.scale.get(), w.score.get(), w.gpu.get()) == (
+        bb.MODES["black"], "1.5", "0.4", True)
+    w.destroy()
+    s = bb.load_settings()  # Face detection's are its own
+    assert (s["face_effect"], s["face_box_size"], s["face_gpu"]) == ("blur", 1.2, False)
+
+
 def tooltip_of(app, widget) -> str:
     """Hover `widget` and return the text of the tooltip that shows."""
     widget.event_generate("<Enter>")

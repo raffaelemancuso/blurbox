@@ -1124,7 +1124,10 @@ SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "outlines": True, "merge_sam
                      "merge_limit": True,
                      # AI > Face detection's choices; "face_scores": model -> least score
                      "face_model": "YuNet-n", "face_effect": "blur", "face_box_size": 1.2,
-                     "face_scores": {}, "face_gpu": False}
+                     "face_scores": {}, "face_gpu": False,
+                     # AI > Text detection's
+                     "text_effect": "blur", "text_box_size": 1.2, "text_score": 0.6,
+                     "text_gpu": False}
 
 
 def settings_path() -> Path:
@@ -1659,6 +1662,19 @@ FACE_SHARE = 90.0  # of the progress, for looking at the frames; then the faces 
 # missed for a while could otherwise take over another far away
 FACE_REACH = 1 / 6
 FACE_SCALE = 1.2  # each face's box is made this many times as large, around its center
+# AI > Text detection, with the face detection's machinery: PaddleOCR's
+# PP-OCRv3 detector (Apache-2.0), as OpenCV's model zoo publishes it. It
+# boxes writing of any kind, a shop sign as much as a name: documents and
+# screens well, numbers on shirts poorly
+TEXT_MODEL = "PP-OCRv3"
+TEXT_MODELS = {TEXT_MODEL: (
+    "text_detection_en_ppocrv3_2023may.onnx",
+    ("https://huggingface.co/opencv/text_detection_ppocr/resolve/"
+     "c299e81aedeaf5d4f741fccccea491fb32db005f/text_detection_en_ppocrv3_2023may.onnx"),
+    "03f550c6b406fda8bf54bd8327815f6c7e2edd98cea02348c93d879254366587")}
+TEXT_SCORE = 0.6  # the least score of a piece of text, PaddleOCR's own
+# PaddleOCR's normalization, on the frame as OpenCV gives it (BGR)
+TEXT_MEAN, TEXT_STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 
 
 def face_step(fps: float) -> float:
@@ -1677,9 +1693,10 @@ def tile_starts(n: int, tile: int) -> list[int]:
 
 
 def face_model(name: str) -> Path:
-    """The file of face model `name`: the copy kept in the settings folder,
-    downloaded the first time and checked against its SHA-256."""
-    file, url, sha = FACE_MODELS[name]
+    """The file of face model `name`, or of the text model: the copy kept in
+    the settings folder, downloaded the first time and checked against its
+    SHA-256."""
+    file, url, sha = {**FACE_MODELS, **TEXT_MODELS}[name]
     path = config_dir() / "models" / file
     if path.exists():
         return path
@@ -1716,8 +1733,8 @@ def _gpu_run(path: str, say):
     """A function running the model at `path` on the graphics card: input
     array -> outputs by name. None if it cannot, after telling `say` why."""
     if (provider := gpu_runtime()) is None:
-        say("On the CPU: blurbox[gpu], which finds faces on the graphics card, is not "
-            "installed.")
+        say("On the CPU: blurbox[gpu], which runs face and text detection on the graphics "
+            "card, is not installed.")
         return None
     import onnxruntime as ort
     try:
@@ -1752,10 +1769,11 @@ def _gpu_run(path: str, say):
 def face_finder(name: str, score: float | None = None, gpu: bool = False,
                 say=lambda note: None):
     """A function giving the faces (x, y, w, h) in a frame, a BGR array, as
-    face model `name` sees them: those of at least `score` (by default the
-    model's own, FACE_SCORES). With `gpu`, on the graphics card if
+    face model `name` sees them, or the pieces of text if `name` is
+    TEXT_MODEL: those of at least `score` (by default the model's own,
+    FACE_SCORES or TEXT_SCORE). With `gpu`, on the graphics card if
     blurbox[gpu] finds one, else on the CPU, telling `say` why."""
-    least = FACE_SCORES[name] if score is None else score
+    least = (TEXT_SCORE if name == TEXT_MODEL else FACE_SCORES[name]) if score is None else score
     import cv2  # only here: nothing else needs OpenCV, which takes a while to load
     # OpenCV 5 warns at each start that YuNet's network takes no target
     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
@@ -1767,7 +1785,41 @@ def face_finder(name: str, score: float | None = None, gpu: bool = False,
         return bgr if f == 1 else cv2.resize(bgr, (max(1, round(w * f)), max(1, round(h * f))),
                                              interpolation=cv2.INTER_AREA)
 
-    if name.startswith("YuNet") and run:
+    if name == TEXT_MODEL:
+        if run:
+            def text_map(blob):
+                return next(iter(run(blob).values()))
+        else:
+            net = cv2.dnn.readNetFromONNX(path)
+
+            def text_map(blob):
+                net.setInput(blob)
+                return net.forward()
+
+        def find(bgr):
+            """Each piece of text, decoded from the model's map of how likely
+            each pixel is text, as PaddleOCR's DB post-processing does."""
+            f = min(1.0, FACE_PX / max(bgr.shape[:2]))
+            img = scaled(bgr, f)
+            h, w = img.shape[:2]
+            pad = np.zeros((-(-h // 32) * 32, -(-w // 32) * 32, 3), np.float32)
+            pad[:h, :w] = (img.astype(np.float32) / 255 - TEXT_MEAN) / TEXT_STD
+            prob = text_map(pad.transpose(2, 0, 1)[None]).reshape(pad.shape[:2])[:h, :w]
+            boxes = []
+            for c in cv2.findContours((prob > 0.3).astype(np.uint8), cv2.RETR_LIST,
+                                      cv2.CHAIN_APPROX_SIMPLE)[0]:
+                x, y, bw, bh = cv2.boundingRect(c)
+                if min(bw, bh) < 3:
+                    continue
+                inside = np.zeros((bh, bw), np.uint8)
+                cv2.fillPoly(inside, [c - (x, y)], 1)
+                if cv2.mean(prob[y:y + bh, x:x + bw], mask=inside)[0] < least:
+                    continue
+                _, (rw, rh), _ = cv2.minAreaRect(c)
+                d = rw * rh / (rw + rh)  # PaddleOCR's unclip at its ratio, 2: the map is tight
+                boxes.append(tuple(round(v / f) for v in (x - d, y - d, bw + 2 * d, bh + 2 * d)))
+            return boxes
+    elif name.startswith("YuNet") and run:
         def detect(img) -> list:
             """(x, y, w, h) of each face, decoded as OpenCV's FaceDetectorYN does."""
             h, w = img.shape[:2]
@@ -1806,7 +1858,7 @@ def face_finder(name: str, score: float | None = None, gpu: bool = False,
                     if b[2] > 0 and b[3] > 0 and all(_iou(b, o) < 0.3 for o in boxes):
                         boxes.append(b)
             return boxes
-    else:
+    elif name != TEXT_MODEL:  # YOLO
         if run:
             def forward(blob):
                 return run(blob)["output0"]
@@ -1860,6 +1912,15 @@ def face_choices() -> tuple[str, str, float, dict[str, float]]:
     return (s["face_model"] if s["face_model"] in FACE_MODELS else next(iter(FACE_MODELS)),
             s["face_effect"] if s["face_effect"] in MODES else "blur",
             s["face_box_size"] if 1 <= s["face_box_size"] <= 3 else FACE_SCALE, scores)
+
+
+def text_choices() -> tuple[str, float, float]:
+    """Where AI > Text detection was left, each checked: the effect, the box
+    size and the least score."""
+    s = load_settings()
+    return (s["text_effect"] if s["text_effect"] in MODES else "blur",
+            s["text_box_size"] if 1 <= s["text_box_size"] <= 3 else FACE_SCALE,
+            s["text_score"] if 0 < s["text_score"] < 1 else TEXT_SCORE)
 
 
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
@@ -2790,18 +2851,23 @@ class AiWindow(ScanChoices):
 
 class FaceWindow(tk.Toplevel):
     """AI > Face detection: every face, with a model on this PC that looks at
-    every frame, becomes an area that moves with it."""
+    every frame, becomes an area that moves with it; with `text`, AI > Text
+    detection: every piece of writing, with TEXT_MODEL."""
 
-    def __init__(self, app: "App"):
+    def __init__(self, app: "App", text: bool = False):
         super().__init__(app.root)
-        self.app = app
-        self.title("Face detection")
+        self.app, self.text = app, text
+        self.title("Text detection" if text else "Face detection")
         self.transient(app.root)
         body = tb.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
         row = grid_rows(body)
-        name, effect, scale, scores = face_choices()
+        if text:
+            effect, scale, score = text_choices()
+            name, scores = TEXT_MODEL, {TEXT_MODEL: score}
+        else:
+            name, effect, scale, scores = face_choices()
         self.detector = tk.StringVar(value=name)
         self.mode = tk.StringVar(value=MODES[effect])
         self.scale = tk.StringVar(value=str(scale))
@@ -2810,51 +2876,62 @@ class FaceWindow(tk.Toplevel):
         self.score = tk.StringVar(value=self.scores[self.detector.get()])
         self.shown = self.detector.get()
         self.detector.trace_add("write", lambda *_: self._model_chosen())
-        self.choice_texts = {
+        self.choice_texts = {} if text else {
             "YuNet-n": "YuNet-n (recommended): fast, finds faces from tiny to close-up",
             "YuNet": "YuNet, OpenCV's: a little faster, misses more small faces",
             "YOLOv9t-face": "YOLOv9t-face: about 8 times slower, takes fewer backs of heads "
                             "for faces"}
-        models = tb.Frame(body)
-        for name, text in self.choice_texts.items():
-            tb.Radiobutton(models, text=text, variable=self.detector,
-                           value=name).pack(anchor="w", pady=2)
-        row("Model", models)
+        if text:
+            row("Model", tb.Label(body, text="PP-OCRv3, from PaddleOCR: any writing, a sign as "
+                                             "much as a name; documents and screens best",
+                                  wraplength=460, justify="left"), sticky="w")
+        else:
+            models = tb.Frame(body)
+            for name, label in self.choice_texts.items():
+                tb.Radiobutton(models, text=label, variable=self.detector,
+                               value=name).pack(anchor="w", pady=2)
+            row("Model", models)
         row("Effect", tb.Combobox(body, textvariable=self.mode, values=list(MODES.values()),
                                   state="readonly", width=14), sticky="w")
+        what = "piece of text" if text else "face"
         size = tb.Frame(body)
         tb.Spinbox(size, textvariable=self.scale, from_=1.0, to=3.0, increment=0.1,
                    width=5).pack(side="left")
-        tb.Label(size, text="× each face found: 1.2 is 20% larger, around its center").pack(
+        tb.Label(size, text=f"× each {what} found: 1.2 is 20% larger, around its center").pack(
             side="left", padx=(6, 0))
         row("Box size", size, sticky="w")
         least = tb.Frame(body)
         tb.Spinbox(least, textvariable=self.score, from_=0.05, to=0.95, increment=0.05,
                    width=5).pack(side="left")
-        tb.Label(least, text="of a face, 0 to 1: higher, fewer boxes on what is not a face, "
+        tb.Label(least, text="of a piece of text, 0 to 1: higher, fewer boxes on what is not "
+                             "text, and more text missed" if text else
+                             "of a face, 0 to 1: higher, fewer boxes on what is not a face, "
                              "and more faces missed", wraplength=330, justify="left").pack(
             side="left", padx=(6, 0))
         row("Least score", least, sticky="w")
         # On the graphics card only if blurbox[gpu] finds a way to it
         runtime = gpu_runtime()
-        self.gpu = tk.BooleanVar(value=bool(runtime) and load_settings()["face_gpu"])
+        self.gpu = tk.BooleanVar(value=bool(runtime)
+                                 and load_settings()["text_gpu" if text else "face_gpu"])
         self.gpu_box = tb.Checkbutton(
             body, variable=self.gpu, bootstyle="round-toggle",
-            text=f"On the graphics card ({GPU_NAMES.get(runtime, runtime)}): YOLO about 3 "
-                 "times as fast" if runtime else
-                 "On the graphics card: install blurbox[gpu] to use it",
+            text=(f"On the graphics card ({GPU_NAMES.get(runtime, runtime)}): "
+                  + ("about 1.5 times as fast" if text else "YOLO about 3 times as fast"))
+            if runtime else "On the graphics card: install blurbox[gpu] to use it",
             state="normal" if runtime else "disabled")
         row("Graphics card", self.gpu_box, sticky="w")
         row(None, tb.Label(body, text="It looks at every frame, up to 30 a second, on this PC: "
                                       "no frame is sent anywhere. The first time, the model is "
-                                      "downloaded: 0.3 MB for a YuNet, 7 MB for YOLO.",
+                                      + ("downloaded: 2.4 MB." if text else
+                                         "downloaded: 0.3 MB for a YuNet, 7 MB for YOLO."),
                            bootstyle="secondary", wraplength=460, justify="left"),
             column=0, columnspan=2, sticky="w")
         buttons = tb.Frame(body)
         row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
         tb.Button(buttons, text="Close", bootstyle="secondary",
                   command=self.destroy).pack(side="right")
-        tb.Button(buttons, text="Find faces", icon="person-bounding-box", bootstyle="primary",
+        tb.Button(buttons, text="Find text" if text else "Find faces",
+                  icon="fonts" if text else "person-bounding-box", bootstyle="primary",
                   command=self._find).pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda e: self.destroy())
 
@@ -2870,24 +2947,29 @@ class FaceWindow(tk.Toplevel):
             if not 1 <= scale <= 3:
                 raise ValueError
         except ValueError:
-            messagebox.showerror("Face detection", "The box size must be a number from 1 to 3.")
+            messagebox.showerror(self.title(), "The box size must be a number from 1 to 3.")
             return
         try:
             score = float(self.score.get().replace(",", "."))
             if not 0 < score < 1:
                 raise ValueError
         except ValueError:
-            messagebox.showerror("Face detection",
+            messagebox.showerror(self.title(),
                                  "The least score must be a number between 0 and 1.")
             return
         name, mode = self.detector.get(), next(k for k, v in MODES.items()
                                                if v == self.mode.get())
         s = load_settings()
-        save_settings({**s, "face_model": name, "face_effect": mode, "face_box_size": scale,
-                       "face_scores": {**s["face_scores"], name: score},
-                       "face_gpu": self.gpu.get()})
+        if self.text:
+            save_settings({**s, "text_effect": mode, "text_box_size": scale, "text_score": score,
+                           "text_gpu": self.gpu.get()})
+        else:
+            save_settings({**s, "face_model": name, "face_effect": mode, "face_box_size": scale,
+                           "face_scores": {**s["face_scores"], name: score},
+                           "face_gpu": self.gpu.get()})
         self.destroy()
-        self.app.start_faces(name, mode, scale, score, self.gpu.get())
+        self.app.start_faces(name, mode, scale, score, self.gpu.get(),
+                             "text" if self.text else "faces")
 
 
 class App:
@@ -3278,6 +3360,7 @@ class App:
         ai = tb.Menu(menu, tearoff=False)
         ai.add_command(label="Find areas…", command=self.find_areas)
         ai.add_command(label="Face detection…", command=self.face_detection)
+        ai.add_command(label="Text detection…", command=lambda: self.face_detection(text=True))
         ai.add_command(label="Settings…", command=lambda: AiSettingsWindow(self))
         menu.add_cascade(label="AI", menu=ai)
         tools = tb.Menu(menu, tearoff=False)
@@ -4451,11 +4534,13 @@ class App:
         elif not self._refuse_while_working():
             AiWindow(self)
 
-    def face_detection(self):
+    def face_detection(self, text: bool = False):
+        """AI > Face detection, or with `text` AI > Text detection."""
         if not self.info:
-            messagebox.showerror("Face detection", "Open a video first.")
+            messagebox.showerror("Text detection" if text else "Face detection",
+                                 "Open a video first.")
         elif not self._refuse_while_working():
-            FaceWindow(self)
+            FaceWindow(self, text)
 
     def start_scan(self, prompt: str, s: dict, step: float | None, mode: str):
         """Ask the model about the frame shown (step None) or one frame every
@@ -4471,12 +4556,12 @@ class App:
                             self.video, self.info, prompt, s, times, step, cancel, progress, found))
 
     def start_faces(self, name: str, mode: str, scale: float = FACE_SCALE,
-                    score: float | None = None, gpu: bool = False):
+                    score: float | None = None, gpu: bool = False, what: str = "faces"):
         """Look for faces of at least `score` with face model `name` at every
-        frame, each box made `scale` times as large, on the graphics card if
-        `gpu`, as start_scan."""
+        frame, or for text with TEXT_MODEL, each box made `scale` times as
+        large, on the graphics card if `gpu`, as start_scan."""
         step = face_step(self.info.fps)
-        self._start_job(f"Looking for faces with {name}{' on the graphics card' * gpu}…",
+        self._start_job(f"Looking for {what} with {name}{' on the graphics card' * gpu}…",
                         step, mode, lambda cancel, progress, found: find_faces(
                             self.video, self.info, name, cancel, progress, found, scale,
                             score, gpu, lambda note: self.scan_notes.append(note)))
@@ -4616,16 +4701,22 @@ def _cli_find(parser, a, video: Path, info: VideoInfo, s: dict) -> list[Area]:
 
 
 def _cli_faces(a, video: Path, info: VideoInfo) -> list[Area]:
-    """The faces in `video`, found as AI > Face detection was left, changed
-    by the options; the areas, maybe none."""
-    name, effect, scale, scores = face_choices()
-    if isinstance(a.faces, str):
-        name = FACES[a.faces]
+    """The faces in `video`, found as AI > Face detection was left, or with
+    --text the pieces of text, as AI > Text detection was left, changed by
+    the options; the areas, maybe none."""
+    if a.text:
+        effect, scale, score = text_choices()
+        name = TEXT_MODEL
+    else:
+        name, effect, scale, scores = face_choices()
+        if isinstance(a.faces, str):
+            name = FACES[a.faces]
+        score = scores[name]
     where = (f"on the graphics card ({GPU_NAMES.get(rt, rt)})"
              if a.gpu and (rt := gpu_runtime()) else "on this PC")
-    _say(f"Looking for faces with {name} at every frame, {where}")
+    _say(f"Looking for {'text' if a.text else 'faces'} with {name} at every frame, {where}")
     found = find_faces(video, info, name, threading.Event(), _progress("Frames"),
-                       scale=a.box_size or scale, score=a.least_score or scores[name],
+                       scale=a.box_size or scale, score=a.least_score or score,
                        gpu=a.gpu, say=_say)
     return [Area(*rect, a.effect or effect, ranges=[rng], keys=keys) for rect, rng, keys in found]
 
@@ -4637,20 +4728,21 @@ def cli(argv: list[str]) -> int:
         "Without a command, blurbox opens its window.",
         epilog="Exit codes: 0 done, 1 error, 2 bad arguments, 3 nothing found to cover.")
     sub = parser.add_subparsers(dest="command", required=True)
-    find = sub.add_parser("find", help="ask an AI model what to cover, or find the faces; "
-                          "write a project",
+    find = sub.add_parser("find", help="ask an AI model what to cover, or find the faces or "
+                          "the text; write a project",
                           description="Ask an AI model what to cover in VIDEO, or find its "
-                          "faces on this PC with --faces, and write a project, which blurbox "
-                          "render or the blurbox window can open.")
+                          "faces (--faces) or text (--text) on this PC, and write a project, "
+                          "which blurbox render or the blurbox window can open.")
     find.add_argument("input", type=Path, metavar="VIDEO")
     find.add_argument("-o", "--output", type=Path, metavar="PROJECT",
                       help="the project file to write (default: <video>.blurbox)")
     find.add_argument("--gpu", action="store_true",
-                      help="with --faces, find the faces on the graphics card (needs "
+                      help="with --faces or --text, find them on the graphics card (needs "
                            "blurbox[gpu]; else on the CPU)")
     render = sub.add_parser("render", help="render a project, or find and render a video",
                             description="Render a project; or, given a video and --look-for, "
-                            "--prompt or --faces, find what to cover and render it in one go.")
+                            "--prompt, --faces or --text, find what to cover and render it in "
+                            "one go.")
     render.add_argument("input", type=Path, metavar="PROJECT_OR_VIDEO")
     render.add_argument("-o", "--output", type=Path, metavar="VIDEO",
                         help="the video to write (default: <video>_covered.<ext>)")
@@ -4658,8 +4750,8 @@ def cli(argv: list[str]) -> int:
                         help="video quality, lower is better (default: the project's, or 18)")
     render.add_argument("--gpu", action="store_true",
                         help="encode on the graphics card (NVIDIA or Intel) if one can: "
-                             "many times faster, bigger files; with --faces, find the faces "
-                             "on it too (needs blurbox[gpu])")
+                             "many times faster, bigger files; with --faces or --text, find "
+                             "them on it too (needs blurbox[gpu])")
     for p in (find, render):
         what = p.add_mutually_exclusive_group()
         what.add_argument("--look-for", choices=LOOK_FOR,
@@ -4670,13 +4762,18 @@ def cli(argv: list[str]) -> int:
                           help="cover the faces a face detector finds on this PC, at every "
                                "frame, with no AI model: yunet-n, yunet or yolo (default: as "
                                "in AI > Face detection, at first yunet-n)")
+        what.add_argument("--text", action="store_true",
+                          help="cover the writing a text detector (PP-OCRv3) finds on this PC, "
+                               "at every frame, with no AI model: documents, screens, signs")
         p.add_argument("--box-size", type=float, metavar="X",
-                       help="with --faces, each area is X times as large as its face, from 1 "
-                            "to 3 (default: as in AI > Face detection, at first 1.2)")
+                       help="with --faces or --text, each area is X times as large as what "
+                            "it covers, from 1 to 3 (default: as in AI > Face detection or "
+                            "Text detection, at first 1.2)")
         p.add_argument("--least-score", type=float, metavar="S",
-                       help="with --faces, keep the faces the model scores at least S, "
-                            "between 0 and 1 (default: as in AI > Face detection, at first "
-                            "0.75 for yunet-n, 0.6 for yunet, 0.5 for yolo)")
+                       help="with --faces or --text, keep what the model scores at least S, "
+                            "between 0 and 1 (default: as in AI > Face detection or Text "
+                            "detection, at first 0.75 for yunet-n, 0.6 for yunet, 0.5 for "
+                            "yolo, 0.6 for text)")
         when = p.add_mutually_exclusive_group()
         when.add_argument("--every", type=float, metavar="S",
                           help="ask about one frame every S seconds "
@@ -4686,7 +4783,7 @@ def cli(argv: list[str]) -> int:
         p.add_argument("--effect", choices=list(MODES),
                        help="how the areas found are covered "
                             "(default: as in AI > Settings, or in AI > Face detection with "
-                            "--faces; at first blur)")
+                            "--faces, Text detection with --text; at first blur)")
         p.add_argument("--provider", choices=CLI_PROVIDERS,
                        help="where the model runs (default: as in AI > Settings)")
         p.add_argument("--url", help="the API URL, for --provider other")
@@ -4696,18 +4793,20 @@ def cli(argv: list[str]) -> int:
     a = parser.parse_args(argv)
     if a.every is not None and not 0 < a.every < math.inf:
         parser.error("--every must be a number of seconds above 0")
-    if a.faces is None and (a.box_size is not None or a.least_score is not None):
-        parser.error("--box-size and --least-score go with --faces")
-    if a.command == "find" and a.gpu and a.faces is None:
-        parser.error("--gpu goes with --faces: the AI models run where --provider says")
+    here = a.faces is not None or a.text  # a detector on this PC, at every frame
+    if not here and (a.box_size is not None or a.least_score is not None):
+        parser.error("--box-size and --least-score go with --faces or --text")
+    if a.command == "find" and a.gpu and not here:
+        parser.error("--gpu goes with --faces or --text: the AI models run where --provider "
+                     "says")
     if a.box_size is not None and not 1 <= a.box_size <= 3:
         parser.error("--box-size must be a number from 1 to 3")
     if a.least_score is not None and not 0 < a.least_score < 1:
         parser.error("--least-score must be a number between 0 and 1")
-    if a.faces is not None and (ai := [o for o in ("every", "at", "provider", "url", "model", "key")
-                                      if getattr(a, o) is not None]):
-        parser.error("--faces looks at every frame, on this PC: leave out "
-                     + ", ".join(f"--{o}" for o in ai))
+    if here and (ai := [o for o in ("every", "at", "provider", "url", "model", "key")
+                        if getattr(a, o) is not None]):
+        parser.error(f"--{'text' if a.text else 'faces'} looks at every frame, on this PC: "
+                     "leave out " + ", ".join(f"--{o}" for o in ai))
     if a.command == "render" and a.quality is not None and not 0 <= a.quality <= 63:
         parser.error("--quality must be between 0 and 63")
     if a.output and not a.output.parent.is_dir():
@@ -4723,10 +4822,10 @@ def cli(argv: list[str]) -> int:
 
     project = a.command == "render" and a.input.suffix.lower() in PROJECT_SUFFIXES
     asks = not project
-    if a.command == "render" and not project and not (a.look_for or a.prompt or a.faces):
-        parser.error("a video to render needs --look-for, --prompt or --faces; "
+    if a.command == "render" and not project and not (a.look_for or a.prompt or here):
+        parser.error("a video to render needs --look-for, --prompt, --faces or --text; "
                      "or give a project")
-    s = _cli_settings(parser, a) if asks and a.faces is None else None
+    s = _cli_settings(parser, a) if asks and not here else None
     areas = None
     try:
         if project:
@@ -4748,13 +4847,14 @@ def cli(argv: list[str]) -> int:
             _say(f"{out} exists: add --force to replace it.")
             return 1
         info = probe(video)
-        if asks and a.faces is not None:
+        if asks and here:
             areas = _cli_faces(a, video, info)
             if not areas:
-                _say("No face found: no file written.")
+                _say(f"No {'text' if a.text else 'face'} found: no file written.")
                 return 3
-            _say(f"Found {len(areas)} face{'s' * (len(areas) != 1)}, each an area that moves "
-                 "with it.")
+            n = len(areas)
+            _say(f"Found {n} {'piece' if a.text else 'face'}{'s' * (n != 1)}"
+                 f"{' of text' * a.text}, each an area that moves with it.")
         elif asks:
             areas = _cli_find(parser, a, video, info, s)
             if not areas:

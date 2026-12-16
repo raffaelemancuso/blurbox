@@ -937,18 +937,37 @@ def tos_frame():
     return np.ascontiguousarray(np.asarray(Image.open(DATA / "tos_faces.jpg"))[:, :, ::-1])
 
 
-@pytest.mark.parametrize("name", list(bb.FACE_MODELS))
-def test_on_the_graphics_card_a_face_model_finds_what_it_finds_with_opencv(
+def text_document():
+    """Five lines of text and a screen with some, as BGR (tests/data/README.md)."""
+    import numpy as np
+    return np.ascontiguousarray(np.asarray(Image.open(DATA / "text_document.png")
+                                           .convert("RGB"))[:, :, ::-1])
+
+
+def test_text_detection_boxes_each_line_of_a_document(face_models, monkeypatch):
+    use_config(monkeypatch, face_models)
+    found = sorted(bb.face_finder(bb.TEXT_MODEL)(text_document()))
+    # Each line, the small print (10 px high) too, and the screen's
+    lines = [(58, 339, 117, 16), (58, 291, 331, 19), (59, 159, 344, 27), (60, 47, 258, 41),
+             (60, 233, 333, 22), (830, 426, 226, 36)]
+    assert len(found) == len(lines)
+    for a, b in zip(found, sorted(lines)):
+        assert near(a, b, 4), (a, b)
+    assert len(bb.face_finder(bb.TEXT_MODEL, 0.995)(text_document())) < len(lines)  # fewer so sure
+
+
+@pytest.mark.parametrize("name", [*bb.FACE_MODELS, bb.TEXT_MODEL])
+def test_on_the_graphics_card_a_model_finds_what_it_finds_with_opencv(
         name, face_models, monkeypatch):
     pytest.importorskip("onnxruntime")
     use_config(monkeypatch, face_models)
-    img = tos_frame()
+    img, n = (text_document(), 6) if name == bb.TEXT_MODEL else (tos_frame(), 2)
     cpu = sorted(bb.face_finder(name)(img))
     # The graphics card's way, onnxruntime, here on the CPU
     monkeypatch.setattr(bb, "gpu_runtime", lambda: "CPUExecutionProvider")
     notes = []
     card = sorted(bb.face_finder(name, gpu=True, say=notes.append)(img))
-    assert len(cpu) == 2 and len(card) == 2 and notes == []
+    assert len(cpu) == n and len(card) == n and notes == []
     for a, b in zip(cpu, card):
         assert near(a, b), (a, b)
 
