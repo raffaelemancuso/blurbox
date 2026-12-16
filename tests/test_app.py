@@ -887,6 +887,45 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     w.destroy()
 
 
+def test_find_in_this_frame_shows_the_boxes_to_try_the_settings_without_adding_areas(
+        app, dialogs, monkeypatch):
+    calls = []
+
+    def finder(name, score, gpu=False, say=None, kinds=()):
+        calls.append((name, score, kinds))
+        return lambda bgr: calls.append(bgr.shape) or ([(10, 20, 40, 40)] if score < 0.5 else [])
+    monkeypatch.setattr(bb, "face_finder", finder)
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: None)
+    app.seek(1.0)
+    wait_frame(app)
+    w = bb.FaceWindow(app, "objects")
+    assert w.find_btn.cget("text") == "Find in the whole video"
+    assert w.try_btn.cget("text") == "Find in this frame"
+
+    def tried(score):
+        w.score.set(score)
+        w.try_btn.invoke()
+        end = time.time() + 10
+        while "Looking" in w.tried.cget("text") and time.time() < end:
+            pump(app)
+        pump(app)
+
+    tried("0.3")
+    assert calls == [(bb.OBJECT_MODEL, 0.3, ("person",)), (app.info.height, app.info.width, 3)]
+    assert [box for _, box in app.scan_boxes] == [(6, 16, 48, 48)]  # 1.2 times, around it
+    assert app.scan_mode == "blur" and app.canvas.find_withtag("scanbox")
+    assert "1 object in this frame" in w.tried.cget("text")
+    assert app.areas == [] and w.winfo_exists()  # nothing added; try again at will
+    assert bb.load_settings()["object_score"] == 0.3  # the window starts from it next time
+    tried("0.6")
+    assert app.scan_boxes == [] and not app.canvas.find_withtag("scanbox")
+    assert "No object in this frame" in w.tried.cget("text")
+    tried("0.3")
+    w.destroy()  # the boxes tried go with the window
+    pump(app)
+    assert app.scan_boxes == [] and not app.canvas.find_withtag("scanbox") and app.areas == []
+
+
 def test_text_detection_covers_the_writing_with_its_own_choices(app, dialogs, monkeypatch):
     names = []
 

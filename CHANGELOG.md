@@ -33,6 +33,7 @@ What changed in each version. On a release, the version's section becomes the no
 - `blurbox_shortcut.ps1 -Gpu` makes the shortcut (and, with `-FileType`, the double click on a project) run blurbox from a source checkout with onnxruntime-directml, so the detections' Graphics card switch works
 - AI → Find areas… is now AI → LLM search… (the toolbar's Find with AI, LLM search), and AI → Settings… is now AI → LLM settings…, right after it, since the AI menu also holds the detections that run on this PC
 - A Select all button under the list of areas selects every area, to change their effect or strength, or delete them, together
+- Each detection window (AI → Face, Text, Object and Plate detection) has two buttons: Find in this frame looks in the frame on screen only and shows what it finds there with a cyan outline and the effect, without adding areas, so you can try the settings and change them before the whole video; the window stays open. Find in the whole video (formerly Find faces, Find text…) adds the areas as before
 
 **Fixed**
 - With several areas selected, a new effect or strength changes every one of them, not only one; an area keeps its own strength when only the effect changes

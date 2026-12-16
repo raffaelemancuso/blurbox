@@ -2052,6 +2052,14 @@ def plate_choices() -> tuple[str, float, float]:
             s["plate_score"] if 0 < s["plate_score"] < 1 else PLATE_SCORE)
 
 
+def detected_boxes(detect, bgr: np.ndarray, scale: float, width: int, height: int) -> list[Rect]:
+    """What `detect` (face_finder) finds in the frame `bgr`, each box made
+    `scale` times as large around its center, and kept inside the frame."""
+    return [r for x, y, w, h in detect(bgr)
+            if (r := Area(round(x + w * (1 - scale) / 2), round(y + h * (1 - scale) / 2),
+                          round(w * scale), round(h * scale)).clipped(width, height))]
+
+
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
                found=None, scale: float = FACE_SCALE, score: float | None = None,
                gpu: bool = False, say=lambda note: None, kinds: tuple[str, ...] = ("person",)
@@ -2076,10 +2084,7 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
             got = reader.bgr(t)
             if got is None or (samples and got[1] <= samples[-1][0]):  # past the end
                 break
-            boxes = [r for x, y, w, h in detect(got[0])
-                     if (r := Area(round(x + w * (1 - scale) / 2), round(y + h * (1 - scale) / 2),
-                                   round(w * scale), round(h * scale)
-                                   ).clipped(info.width, info.height))]
+            boxes = detected_boxes(detect, got[0], scale, info.width, info.height)
             samples.append((got[1], boxes))
             if found:
                 found(got[1], boxes)
@@ -3120,15 +3125,26 @@ class FaceWindow(Dialog):
                                           "plates": "18 MB."}[what],
                            bootstyle="secondary", wraplength=460, justify="left"),
             column=0, columnspan=2, sticky="w")
+        # What Find in this frame found, once it has run
+        self.tried = tb.Label(body, wraplength=460, justify="left", bootstyle="info")
+        row(None, self.tried, column=0, columnspan=2, sticky="w")
+        self.tried.grid_remove()
+        self.tries = 0  # Find in this frame's runs: only the latest one's boxes show
         buttons = tb.Frame(body)
         row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
         tb.Button(buttons, text="Close", bootstyle="secondary",
                   command=self.destroy).pack(side="right")
-        tb.Button(buttons, text=f"Find {what}",
-                  icon={"faces": "person-bounding-box", "text": "fonts",
-                        "objects": "bounding-box", "plates": "car-front"}[what],
-                  bootstyle="primary",
-                  command=self._find).pack(side="right", padx=(0, 6))
+        self.find_btn = tb.Button(buttons, text="Find in the whole video",
+                                  icon={"faces": "person-bounding-box", "text": "fonts",
+                                        "objects": "bounding-box", "plates": "car-front"}[what],
+                                  bootstyle="primary", command=self._find)
+        self.find_btn.pack(side="right", padx=(0, 6))
+        self.try_btn = tb.Button(buttons, text="Find in this frame", icon="image",
+                                 bootstyle="primary-outline", command=self._try)
+        self.try_btn.pack(side="right", padx=(0, 6))
+        tb.ToolTip(self.try_btn, text=f"Look for {what} in the frame on screen only, and show "
+                                      "them on it with a cyan outline, without adding areas: "
+                                      "to try the settings before the whole video")
         self.bind("<Escape>", lambda e: self.destroy())
 
     def _model_chosen(self):
@@ -3147,18 +3163,20 @@ class FaceWindow(Dialog):
                                 + (f"Covers {len(kinds)}: {', '.join(kinds)}" if kinds
                                    else "None chosen yet."))
 
-    def _find(self):
+    def _choices(self) -> tuple[str, str, float, float, bool, tuple[str, ...]] | None:
+        """The choices made, checked and remembered: (model, effect, box size,
+        least score, graphics card, kinds of object); None after an error."""
         kinds = self._chosen_kinds() if self.kinds is not None else ()
         if self.kinds is not None and not kinds:
             messagebox.showerror(self.title(), "Choose at least one kind of object to cover.")
-            return
+            return None
         try:
             scale = float(self.scale.get().replace(",", "."))
             if not 1 <= scale <= 3:
                 raise ValueError
         except ValueError:
             messagebox.showerror(self.title(), "The box size must be a number from 1 to 3.")
-            return
+            return None
         try:
             score = float(self.score.get().replace(",", "."))
             if not 0 < score < 1:
@@ -3166,7 +3184,7 @@ class FaceWindow(Dialog):
         except ValueError:
             messagebox.showerror(self.title(),
                                  "The least score must be a number between 0 and 1.")
-            return
+            return None
         name, mode = self.detector.get(), next(k for k, v in MODES.items()
                                                if v == self.mode.get())
         s = load_settings()
@@ -3184,8 +3202,62 @@ class FaceWindow(Dialog):
             save_settings({**s, "face_model": name, "face_effect": mode, "face_box_size": scale,
                            "face_scores": {**s["face_scores"], name: score},
                            "face_gpu": self.gpu.get()})
-        self.destroy()
-        self.app.start_faces(name, mode, scale, score, self.gpu.get(), self.what, kinds)
+        return name, mode, scale, score, self.gpu.get(), kinds
+
+    def _find(self):
+        if got := self._choices():
+            name, mode, scale, score, gpu, kinds = got
+            self.destroy()
+            self.app.start_faces(name, mode, scale, score, gpu, self.what, kinds)
+
+    def _try(self):
+        """Find in this frame: look in the frame on screen only, in the
+        background, and show what is found there with a cyan outline and the
+        effect, as a search shows its boxes while it runs, without adding
+        areas. The window stays open, to change the settings and try again."""
+        app = self.app
+        got = self._choices()
+        if not got or app.frame is None or app._refuse_while_working():
+            return
+        name, mode, scale, score, gpu, kinds = got
+        self.tries += 1
+        n, t, frame, (w, h) = self.tries, app._now(), app.frame, (app.info.width, app.info.height)
+        self.tried.config(text="Looking in this frame…")
+        self.tried.grid()
+
+        def work():
+            notes = []
+            try:
+                bgr = np.ascontiguousarray(np.asarray(frame.convert("RGB"))[:, :, ::-1])
+                result = detected_boxes(face_finder(name, score, gpu=gpu, say=notes.append,
+                                                    kinds=kinds), bgr, scale, w, h)
+            except Exception as e:  # shown in the window
+                result = e
+            app.events.put(("call", lambda: self._tried(n, t, mode, result, notes)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tried(self, n: int, t: float, mode: str, result, notes: list[str]):
+        app = self.app
+        if n != self.tries or not self.winfo_exists() or app.scan_cancel:
+            return  # a newer try, the window closed, or a search of the whole video began
+        if isinstance(result, Exception):
+            self.tried.config(text=f"It failed: {result}")
+            return
+        app.scan_boxes, app.scan_mode, app.scan_step = [(t, b) for b in result], mode, 0.0
+        app.schedule_redraw()
+        one, many = {"faces": ("face", "faces"), "text": ("piece of text", "pieces of text"),
+                     "objects": ("object", "objects"), "plates": ("plate", "plates")}[self.what]
+        k = len(result)
+        self.tried.config(text=" ".join([
+            f"{k} {one if k == 1 else many} in this frame, shown on it with a cyan outline: "
+            "change the settings and try again, or find them in the whole video." if k else
+            f"No {one} in this frame: lower the least score, or try another frame.", *notes]))
+
+    def destroy(self):
+        if self.tries and not self.app.scan_cancel and self.app.scan_boxes:
+            self.app.scan_boxes = []  # the boxes tried go with the window
+            self.app.schedule_redraw()
+        super().destroy()
 
 
 class ExportWindow(Dialog):
@@ -4738,6 +4810,8 @@ class App:
                     self.schedule_redraw()
                 elif ev[0] == "ai_done":
                     self._scan_finished(*ev[1:])
+                elif ev[0] == "call":  # a thread's result, handled on Tk's thread
+                    ev[1]()
         except queue.Empty:
             pass
         self.poll_after = self.root.after(POLL_MS, self._poll)

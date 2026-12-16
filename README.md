@@ -2,9 +2,10 @@
 
 A small desktop tool to hide parts of a video, such as faces, number plates
 or personal data. Detectors that run on your PC find faces, text, objects or
-number plates ([Detection on this PC](#detection-on-this-pc)), a vision
-model finds anything you describe ([LLM search](#llm-search)), or you draw
-the rectangles yourself. Each area gets a black box, a blur or pixelation,
+number plates ([Detection on this PC](#detection-on-this-pc)): they are
+fast and free, and no frame leaves your PC. A vision model finds anything
+you describe ([LLM search](#llm-search)), or you draw the rectangles
+yourself. Each area gets a black box, a blur or pixelation,
 all the time or only during chosen time ranges. blurbox is a GUI around
 ffmpeg for Windows and Linux, as a [ready-made program](#download) or a
 Python package, with a [command line](#command-line) too.
@@ -114,7 +115,9 @@ each face is an area that moves with it. Clip from
 
 The AI menu has four detectors that run on this PC, with no server and no
 vision model. Each looks at every frame (up to 30 a second) and turns each
-thing it finds into an area that moves with it.
+thing it finds into an area that moves with it. They are fast (YuNet-n
+looks at a 1080p frame in about 0.05 to 0.08 s on the CPU) and free: no account,
+no API key, nothing to pay per frame, and no frame leaves your PC.
 
 | Menu item | Finds | Model (licence) | Size | Graphics card |
 |---|---|---|---|---|
@@ -135,6 +138,11 @@ Each window has:
   (DirectML on Windows, CUDA on Linux with an NVIDIA card); from source, the
   shortcut made with `-Gpu`. Without it the switch is greyed out. Plate
   detection always runs on the CPU.
+
+To try the settings, **Find in this frame** looks in the frame on screen
+only and shows what it finds there with a cyan outline and the effect,
+without adding areas; the window stays open, so you can change the settings
+and try again. **Find in the whole video** adds the areas.
 
 Face detection also lets you pick the model: YuNet-n finds the smallest
 faces, YuNet misses more of them, and YOLOv9t-face is about 8 times slower
