@@ -1078,6 +1078,14 @@ def test_merge_areas_covers_them_all_during_all_their_ranges():
     assert (m.x, m.y, m.w, m.h, m.keys) == (0, 0, 260, 110, [])
 
 
+def test_merging_with_an_area_not_drawn_yet_keeps_the_box_of_the_drawn_ones():
+    # Select all, then Merge selected, with an area still to draw (0, 0, 0, 0)
+    m = bb.merge_areas([Area(1000, 800, 100, 100), Area(0, 0, 0, 0, ranges=[(1.0, 2.0)])])
+    assert (m.x, m.y, m.w, m.h) == (1000, 800, 100, 100) and m.ranges == []
+    m = bb.merge_areas([Area(0, 0, 0, 0), Area(5, 5, 0, 0)])  # none drawn: still one area
+    assert (m.w, m.h) == (5, 5)
+
+
 def test_nearby_groups_join_areas_within_the_distance_of_the_group_quickly():
     import time
     areas = [Area(0, 0, 10, 10), Area(15, 0, 10, 10),  # 5 px apart

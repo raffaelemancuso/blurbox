@@ -435,8 +435,9 @@ def merge_areas(areas: list[Area]) -> Area:
     """One area for all of `areas`: the rectangle around them, on during
     all their time ranges (ranges that touch become one; always on if one
     of them is), with the first one's effect."""
-    x0, y0 = min(a.x for a in areas), min(a.y for a in areas)
-    x1, y1 = max(a.x + a.w for a in areas), max(a.y + a.h for a in areas)
+    drawn = [a for a in areas if a.w > 0 and a.h > 0] or areas  # not (0, 0, 0, 0)
+    x0, y0 = min(a.x for a in drawn), min(a.y for a in drawn)
+    x1, y1 = max(a.x + a.w for a in drawn), max(a.y + a.h for a in drawn)
     first = areas[0]
     return Area(x0, y0, x1 - x0, y1 - y0, first.mode, first.strength,
                 join_ranges(*(a.ranges for a in areas)), any(a.full for a in areas))
