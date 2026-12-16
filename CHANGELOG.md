@@ -36,7 +36,26 @@ What changed in each version. On a release, the version's section becomes the no
 - Each detection window (AI → Face, Text, Object and Plate detection) has two buttons: Find in this frame looks in the frame on screen only and shows what it finds there with the effect and, with Outlines on, a cyan outline (the window says which), without adding areas, so you can try the settings and change them before the whole video; the window stays open. Find in the whole video (formerly Find faces, Find text…) adds the areas as before
 
 **Fixed**
-- With several areas selected, a new effect or strength changes every one of them, not only one; an area keeps its own strength when only the effect changes
+- With several areas selected, a new effect or strength changes every one of them, not only one; an area keeps its own strength when only the effect changes. Choosing again the effect the panel already shows changes the others too, and a strength half typed changes none of them
+- Face, text, object and plate detection go on to the end of a video that drops a frame, as phone videos often do: they stopped at the first frame missing, and said they had found the areas, leaving what came after it uncovered
+- The end of a long detection no longer takes tens of minutes with the bar at 90%: for a face in view for an hour, joining its boxes into an area and dropping the keys it does not need took about 40 minutes, and Cancel was ignored meanwhile
+- An area that LLM search sees in its last frame lasts to the end of the video: up to a step of it, the last quarter second of a 4-second clip, stayed uncovered
+- LLM search tries again when the connection drops or times out, as it does when the server is busy, instead of losing every answer it had for one failed request
+- Moving areas with Follow them at every frame keep at most about 200 MB of frames to follow an object backwards: a long step on a 4K video took gigabytes
+- Quitting while an export or a search runs asks to save the project too, after "Stop it and quit?", so unsaved areas are no longer lost, and a stopped export no longer leaves a half-written video under the final name
+- A video whose tags hold letters outside Western European ones (a title in Japanese or Polish) opens in the Windows program: ffprobe's answer was read in the Windows code page
+- A video stored in RGB (QuickTime Animation, FFV1 or UTVideo in RGB, some screen recordings) keeps its colours outside the areas, and the black box is black: the colours of the whole picture changed, and the black box came out dark blue
+- A click on the frame that slips by a pixel no longer redraws the selected area as a line: as on the timeline, a drag starts once the mouse moves 3 pixels
+- Export no longer hangs with areas that move for a long time: for a face followed for an hour, working out its box at every frame took about 12 minutes
+- Long detections and LLM searches no longer slow the window down as they run: each box found redrew the frame with every box found so far
+- `blurbox render` no longer writes its temporary `.part` file over the input video, which a failed render then deleted, nor over a file that exists without `--force`
+- A search that ends leaves the area being edited selected, so a Start and End typed meanwhile go to it, not to the first area found
+- Ctrl+Z after opening another video no longer brings back the areas deleted on the one before
+- One error in the window (an export cancelled while a player held its file) no longer stops it from showing frames and the end of jobs, with "Loading…" forever
+- An MP4 with subtitles exports to MKV: its subtitles become SRT, which MKV holds, instead of ffmpeg failing
+- A reply of the vision model with a number hundreds of digits long, or thousands of nested brackets, no longer stops the whole LLM search
+- Merge selected with an area not drawn yet no longer stretches the merged area to the top left corner of the frame
+- `blurbox render project.blurbox` with `--faces`, `--look-for`, `--effect` or another option that says what to find stops with an error, instead of ignoring it
 - Every window of blurbox's own (LLM settings, LLM search, the detections, Merge nearby areas, ffmpeg) opens over the middle of the main window, not in the top left corner of the screen
 - A video whose tags are not in UTF-8 opens: one made by an old Apple camera, which names its track in Mac Roman, stopped blurbox with "'utf-8' codec can't decode byte"
 
