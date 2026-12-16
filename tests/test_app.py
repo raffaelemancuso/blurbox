@@ -1297,6 +1297,43 @@ def test_a_scan_and_a_render_never_run_together(app, dialogs, media, monkeypatch
     assert all(a.clipped(app.info.width, app.info.height) for a in app.areas)
 
 
+def test_quitting_while_exporting_still_asks_to_save_and_removes_the_half_written_video(
+        dialogs, tk_root, media, monkeypatch, tmp_path):
+    out = tmp_path / "out.mp4"
+
+    def slow_ffmpeg(cmd, duration, progress, started):
+        out.write_bytes(b"half a video")
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        started(proc)
+        proc.wait()
+        return proc.returncode, ""
+    monkeypatch.setattr(bb, "run_ffmpeg", slow_ffmpeg)
+    window = tk.Toplevel(tk_root)
+    window.geometry("1100x850+-20000+-20000")
+    a = bb.App(window, str(media["mp4"]))
+    a.new_area()
+    a.full.set(True)  # unsaved
+    assert a.start_render(out)
+    end = time.time() + 10
+    while not (a.proc and out.exists()) and time.time() < end:
+        a.root.update()
+    proc = a.proc
+    try:
+        dialogs["yes"], dialogs["discard"] = True, None  # stop the export, then Cancel on Save?
+        a.close()
+        assert window.winfo_exists() and proc.poll() is None  # nothing lost, the export goes on
+        dialogs["discard"] = False  # quit without saving
+        a.close()
+        assert not window.winfo_exists() and proc.poll() is not None
+        assert not out.exists()  # no half-written video left with the final name
+    finally:
+        proc.kill()
+        proc.wait()
+        if window.winfo_exists():
+            a.saved = a._snapshot()
+            a.close()
+
+
 # Merging areas --------------------------------------------------------------
 
 def add_areas(app, xs):

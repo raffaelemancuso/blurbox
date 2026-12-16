@@ -55,6 +55,7 @@ file first, then by its absolute path.
 
 import argparse
 import base64
+import contextlib
 import copy
 import functools
 import hashlib
@@ -3399,6 +3400,7 @@ class App:
         self.scrubbing = False  # timeline being dragged
         self.drag = None
         self.proc: subprocess.Popen | None = None
+        self.render_out: Path | None = None  # the file the render writes
         self.cancelled = False
         self.scan_cancel: threading.Event | None = None  # set while an AI scan runs
         self.working = False  # a render or an AI scan runs (see _set_busy)
@@ -4772,6 +4774,7 @@ class App:
         self.progress["value"] = 0
         self.status.set("Exporting…")
         self._set_busy(True)
+        self.render_out = out
         threading.Thread(target=self._run_ffmpeg, args=(cmd, out, self.info.duration),
                          daemon=True).start()
         return True
@@ -5021,14 +5024,18 @@ class App:
             self.status.set(f"{self.status.get()} {' '.join(self.scan_notes)}")
 
     def close(self):
-        running = ("A render" if self.proc and self.proc.poll() is None
-                   else "An AI scan" if self.scan_cancel else None)
-        if running:
-            if not messagebox.askyesno("Quit", f"{running} is running. Stop it and quit?"):
-                return
-            self.cancel()
-        elif not self._confirm_discard():
+        render = self.proc if self.proc and self.proc.poll() is None else None
+        running = "A render" if render else "An AI scan" if self.scan_cancel else None
+        if running and not messagebox.askyesno("Quit", f"{running} is running. Stop it and quit?"):
             return
+        if not self._confirm_discard():
+            return
+        if running:
+            self.cancel()
+        if render and self.render_out:  # no half-written video left with the final name
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                render.wait(10)
+                self.render_out.unlink(missing_ok=True)
         self.pause()
         for after_id in (self.poll_after, self.loading_after, self.repeat_after):
             if after_id:
