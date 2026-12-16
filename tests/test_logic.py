@@ -12,7 +12,7 @@ from PIL import Image
 
 import blurbox as bb
 from blurbox import Area, VideoInfo
-from conftest import moving_frames, moving_video
+from conftest import ffmpeg, moving_frames, moving_video
 
 DATA = Path(__file__).parent / "data"
 
@@ -901,6 +901,22 @@ def test_frame_reader_gives_upright_bgr_frames(media):
         reader.close()
     assert bgr.shape == (img.height, img.width, 3) == (320, 240, 3)
     assert np.abs(bgr[..., ::-1].astype(int) - np.asarray(img).astype(int)).mean() < 1
+
+
+@pytest.mark.media
+def test_frame_reader_opens_a_video_whose_tags_are_not_utf8(tmp_path):
+    src = tmp_path / "src.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10:duration=1", "-c:v", "libx264",
+           "-pix_fmt", "yuv420p", "-metadata:s:v", "handler_name=Gestor de v_deo", src)
+    data = src.read_bytes()
+    assert data.count(b"v_deo") == 1
+    video = tmp_path / "apple.mp4"  # "vídeo" in Mac Roman, as an old Apple camera wrote it
+    video.write_bytes(data.replace(b"v_deo", b"v" + bytes([0x92]) + b"deo"))
+    reader = bb.FrameReader(video, bb.probe(video))
+    try:
+        assert reader.bgr(0.0)[0].shape == (120, 160, 3)
+    finally:
+        reader.close()
 
 
 def test_the_ready_made_program_uses_its_own_ffmpeg(tmp_path, monkeypatch):

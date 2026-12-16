@@ -2010,7 +2010,8 @@ class FrameReader:
         self.frames = None  # decode iterator, positioned after recent[-1]
 
     def _open(self):
-        self.container = av.open(str(self.path))
+        # Tags in another encoding (an Apple camera's in Mac Roman) would stop it
+        self.container = av.open(str(self.path), metadata_errors="replace")
         self.stream = next(s for s in self.container.streams.video
                            if not s.disposition & av.stream.Disposition.attached_pic)
         self.stream.thread_type = "AUTO"
