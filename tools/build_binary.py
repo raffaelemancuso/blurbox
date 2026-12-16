@@ -6,6 +6,10 @@ to be installed: the latest release of BtbN's GPL builds
 libraries both programs use, checked against the release's checksums, with
 their licence (_internal/ffmpeg/LICENSE.txt). The face models of
 AI > Face detection are not inside: blurbox downloads them when first used.
+On Windows the folder also holds onnxruntime-directml (about 25 MB, from the
+dev group of pyproject.toml), so Face detection can run on any graphics
+card; on Linux, CUDA's libraries would add about 860 MB, so the graphics
+card is left to blurbox[gpu], installed with uv or pipx.
 
 A folder rather than a single file, which would unpack all of it (about
 300 MB) at every start. On Windows the folder holds blurbox.exe, without a
@@ -22,6 +26,7 @@ GitHub API, which otherwise allows 60 requests an hour.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -154,6 +159,9 @@ def main():
     # As data, not binaries: PyInstaller would otherwise also copy every
     # library ffmpeg uses to the top folder, a second time
     datas = [(str(src), dest) for src, dest in ffmpeg_files(latest_ffmpeg())]
+    if sys.platform == "win32" and importlib.util.find_spec("onnxruntime") is None:
+        sys.exit("onnxruntime-directml is missing (uv sync): without it, the Windows "
+                 "program would find faces on the CPU only")
     spec = ROOT / "build" / "blurbox.spec"
     spec.parent.mkdir(exist_ok=True)
     spec.write_text(SPEC.format(script=str(ROOT / "blurbox.py"), datas=datas, programs=programs,
