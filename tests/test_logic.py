@@ -513,6 +513,33 @@ def test_tracking_follows_an_object_and_keeps_only_the_keys_a_straight_line_need
     assert bb.simplify_keys(bent, 1) == [line[0], line[2], bent[3], line[4], line[5]]
 
 
+def test_tracking_a_close_up_stays_quick():
+    import math
+    import time
+
+    import numpy as np
+    rng = np.random.default_rng(3)
+
+    def texture(h, w):  # in blocks of 8 px
+        return np.kron(rng.integers(0, 256, (h // 8, w // 8), dtype=np.uint8),
+                       np.ones((8, 8), np.uint8))
+    # A 360-px square going along a curve over a 1280x720 frame
+    bg, obj = texture(720, 1280), texture(360, 360)
+    frames, truth = [], []
+    for k in range(13):
+        x, y = 40 + 60 * k, round(40 + 300 * math.sin(math.pi * k / 12))
+        img = bg.copy()
+        img[y:y + 360, x:x + 360] = obj
+        frames.append((k / 10, img))
+        truth.append((k / 10, x, y, 360, 360))
+    start = time.perf_counter()
+    keys, = bb.track_keys(iter(frames), [[truth[0], truth[-1]]], fps=10.0, reach=0.0)
+    assert time.perf_counter() - start < 2  # matched at full size: about 0.5 s a frame
+    a = Area(keys=keys)
+    for t, *box in truth:
+        assert near(a.rect_at(t), box, px=8), t
+
+
 def test_the_models_of_a_server_are_listed_or_the_failure_raised(fake_api):
     fake_api.models = ["zeta-vl", "alpha-vl", "zeta-vl"]
     s = {**bb.AI_DEFAULTS, "provider": "Other (OpenAI-compatible)",

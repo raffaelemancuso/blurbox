@@ -1418,12 +1418,16 @@ def _best(area: np.ndarray, tpl: np.ndarray) -> tuple[int, int] | None:
 class _Tracker:
     """Follow one object from frame to frame by how it looked in the frame
     before: first near where it was, on crops averaged down so its box is
-    about TRACK_PX wide, then within a block of that at full resolution."""
+    about TRACK_PX wide, then within a block of that, on crops averaged down
+    4 times less (at full resolution for a box up to about 8 × TRACK_PX)."""
 
     def __init__(self, gray: np.ndarray, box):
         x, y, w, h = box
         self.cx, self.cy = x + w / 2, y + h / 2
         self.f = max(1, round(max(w, h) / TRACK_PX))  # averaging factor
+        # And of the second look: at full resolution, the time it takes grows
+        # with the fourth power of the size, 0.5 s a frame for a 360 px face
+        self.g = max(1, self.f // 4)
         self.w, self.h = max(4, round(w / self.f)) * self.f, max(4, round(h / self.f)) * self.f
         # How far it may move from one frame to the next: a box, in scaled px
         self.reach = max(4, self.w // self.f, self.h // self.f)
@@ -1439,19 +1443,20 @@ class _Tracker:
 
     def _look(self, gray: np.ndarray):
         """Remember how the object looks now."""
-        self.fine = self._crop(gray, self.w, self.h)[0]
-        self.coarse = _down(self.fine, self.f)
+        crop = self._crop(gray, self.w, self.h)[0]
+        self.th, self.tw = crop.shape
+        self.fine, self.coarse = _down(crop, self.g), _down(crop, self.f)
 
     def step(self, gray: np.ndarray) -> tuple[float, float]:
         """The object's center in the next frame."""
-        f, (th, tw) = self.f, self.fine.shape
+        f, g, th, tw = self.f, self.g, self.th, self.tw
         area, x0, y0 = self._crop(gray, tw + 2 * self.reach * f, th + 2 * self.reach * f)
         if (at := _best(_down(area, f), self.coarse)) is not None:
             self.cx, self.cy = x0 + at[0] * f + tw / 2, y0 + at[1] * f + th / 2
-        if f > 1:
+        if f > g:
             area, x0, y0 = self._crop(gray, tw + 2 * f, th + 2 * f)
-            if (at := _best(area, self.fine)) is not None:
-                self.cx, self.cy = x0 + at[0] + tw / 2, y0 + at[1] + th / 2
+            if (at := _best(_down(area, g), self.fine)) is not None:
+                self.cx, self.cy = x0 + at[0] * g + tw / 2, y0 + at[1] * g + th / 2
         self._look(gray)
         return self.cx, self.cy
 
@@ -1691,6 +1696,8 @@ def face_finder(name: str, score: float | None = None):
     model's own, FACE_SCORES)."""
     least = FACE_SCORES[name] if score is None else score
     import cv2  # only here: nothing else needs OpenCV, which takes a while to load
+    # OpenCV 5 warns at each start that YuNet's network takes no target
+    cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
     path = str(face_model(name))
 
     def scaled(bgr, f):
@@ -1750,6 +1757,17 @@ def face_finder(name: str, score: float | None = None):
         h, w = bgr.shape[:2]
         return [r for b in find(bgr) if (r := Area(*b).clipped(w, h))]
     return faces
+
+
+def face_choices() -> tuple[str, str, float, dict[str, float]]:
+    """Where AI > Face detection was left, each checked: the model, the
+    effect, the box size and the least score of each model."""
+    s = load_settings()
+    scores = {n: v if isinstance(v := s["face_scores"].get(n), float) and 0 < v < 1 else d
+              for n, d in FACE_SCORES.items()}
+    return (s["face_model"] if s["face_model"] in FACE_MODELS else next(iter(FACE_MODELS)),
+            s["face_effect"] if s["face_effect"] in MODES else "blur",
+            s["face_box_size"] if 1 <= s["face_box_size"] <= 3 else FACE_SCALE, scores)
 
 
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
@@ -2690,16 +2708,12 @@ class FaceWindow(tk.Toplevel):
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
         row = grid_rows(body)
-        # Where the last search left them, each checked
-        s = load_settings()
-        self.detector = tk.StringVar(value=s["face_model"] if s["face_model"] in FACE_MODELS
-                                     else next(iter(FACE_MODELS)))
-        self.mode = tk.StringVar(value=MODES.get(s["face_effect"], MODES["blur"]))
-        self.scale = tk.StringVar(value=str(s["face_box_size"]
-                                            if 1 <= s["face_box_size"] <= 3 else FACE_SCALE))
+        name, effect, scale, scores = face_choices()
+        self.detector = tk.StringVar(value=name)
+        self.mode = tk.StringVar(value=MODES[effect])
+        self.scale = tk.StringVar(value=str(scale))
         # The least score of each model; the box shows the model chosen's
-        self.scores = {n: str(v) if isinstance(v := s["face_scores"].get(n), float) and 0 < v < 1
-                       else str(d) for n, d in FACE_SCORES.items()}
+        self.scores = {n: str(v) for n, v in scores.items()}
         self.score = tk.StringVar(value=self.scores[self.detector.get()])
         self.shown = self.detector.get()
         self.detector.trace_add("write", lambda *_: self._model_chosen())
@@ -4425,6 +4439,7 @@ class App:
 # Names on the command line for the prompts and providers of the AI dialog
 LOOK_FOR = {"faces": "Faces", "personal-data": "Personal data (text)",
             "number-plates": "Number plates", "screens": "Screens and documents"}
+FACES = {"yunet": "YuNet", "yolo": "YOLOv9t-face"}  # and of the face models
 CLI_PROVIDERS = {"ollama": "Ollama (local)", "lmstudio": "LM Studio (local)",
                  "gemini": "Google Gemini", "openai": "OpenAI", "anthropic": "Anthropic Claude",
                  "openrouter": "OpenRouter", "mistral": "Mistral", "groq": "Groq",
@@ -4491,6 +4506,18 @@ def _cli_find(parser, a, video: Path, info: VideoInfo, s: dict) -> list[Area]:
             for rect, rng, keys in found]
 
 
+def _cli_faces(a, video: Path, info: VideoInfo) -> list[Area]:
+    """The faces in `video`, found as AI > Face detection was left, changed
+    by the options; the areas, maybe none."""
+    name, effect, scale, scores = face_choices()
+    if isinstance(a.faces, str):
+        name = FACES[a.faces]
+    _say(f"Looking for faces with {name} at every frame, on this PC")
+    found = find_faces(video, info, name, threading.Event(), _progress("Frames"),
+                       scale=a.box_size or scale, score=a.least_score or scores[name])
+    return [Area(*rect, a.effect or effect, ranges=[rng], keys=keys) for rect, rng, keys in found]
+
+
 def cli(argv: list[str]) -> int:
     """blurbox find and blurbox render; returns the exit code."""
     parser = argparse.ArgumentParser(
@@ -4498,15 +4525,17 @@ def cli(argv: list[str]) -> int:
         "Without a command, blurbox opens its window.",
         epilog="Exit codes: 0 done, 1 error, 2 bad arguments, 3 nothing found to cover.")
     sub = parser.add_subparsers(dest="command", required=True)
-    find = sub.add_parser("find", help="ask an AI model what to cover; write a project",
-                          description="Ask an AI model what to cover in VIDEO and write a "
-                          "project, which blurbox render or the blurbox window can open.")
+    find = sub.add_parser("find", help="ask an AI model what to cover, or find the faces; "
+                          "write a project",
+                          description="Ask an AI model what to cover in VIDEO, or find its "
+                          "faces on this PC with --faces, and write a project, which blurbox "
+                          "render or the blurbox window can open.")
     find.add_argument("input", type=Path, metavar="VIDEO")
     find.add_argument("-o", "--output", type=Path, metavar="PROJECT",
                       help="the project file to write (default: <video>.blurbox)")
     render = sub.add_parser("render", help="render a project, or find and render a video",
-                            description="Render a project; or, given a video and --look-for or "
-                            "--prompt, find what to cover and render it in one go.")
+                            description="Render a project; or, given a video and --look-for, "
+                            "--prompt or --faces, find what to cover and render it in one go.")
     render.add_argument("input", type=Path, metavar="PROJECT_OR_VIDEO")
     render.add_argument("-o", "--output", type=Path, metavar="VIDEO",
                         help="the video to write (default: <video>_covered.<ext>)")
@@ -4520,6 +4549,18 @@ def cli(argv: list[str]) -> int:
         what.add_argument("--look-for", choices=LOOK_FOR,
                           help="what to cover (default: as in AI > Settings, at first faces)")
         what.add_argument("--prompt", help="what to cover, in your own words")
+        # const True: argparse checks a string const against the choices
+        what.add_argument("--faces", nargs="?", const=True, choices=FACES,
+                          help="cover the faces a face detector finds on this PC, at every "
+                               "frame, with no AI model: yunet or yolo (default: as in "
+                               "AI > Face detection, at first yunet)")
+        p.add_argument("--box-size", type=float, metavar="X",
+                       help="with --faces, each area is X times as large as its face, from 1 "
+                            "to 3 (default: as in AI > Face detection, at first 1.2)")
+        p.add_argument("--least-score", type=float, metavar="S",
+                       help="with --faces, keep the faces the model scores at least S, "
+                            "between 0 and 1 (default: as in AI > Face detection, at first "
+                            "0.75 for yunet, 0.5 for yolo)")
         when = p.add_mutually_exclusive_group()
         when.add_argument("--every", type=float, metavar="S",
                           help="ask about one frame every S seconds "
@@ -4528,7 +4569,8 @@ def cli(argv: list[str]) -> int:
                           help="ask about the frame at TIME only (s or m:ss); its areas stay on")
         p.add_argument("--effect", choices=list(MODES),
                        help="how the areas found are covered "
-                            "(default: as in AI > Settings, at first blur)")
+                            "(default: as in AI > Settings, or in AI > Face detection with "
+                            "--faces; at first blur)")
         p.add_argument("--provider", choices=CLI_PROVIDERS,
                        help="where the model runs (default: as in AI > Settings)")
         p.add_argument("--url", help="the API URL, for --provider other")
@@ -4538,6 +4580,16 @@ def cli(argv: list[str]) -> int:
     a = parser.parse_args(argv)
     if a.every is not None and not 0 < a.every < math.inf:
         parser.error("--every must be a number of seconds above 0")
+    if a.faces is None and (a.box_size is not None or a.least_score is not None):
+        parser.error("--box-size and --least-score go with --faces")
+    if a.box_size is not None and not 1 <= a.box_size <= 3:
+        parser.error("--box-size must be a number from 1 to 3")
+    if a.least_score is not None and not 0 < a.least_score < 1:
+        parser.error("--least-score must be a number between 0 and 1")
+    if a.faces is not None and (ai := [o for o in ("every", "at", "provider", "url", "model", "key")
+                                      if getattr(a, o) is not None]):
+        parser.error("--faces looks at every frame, on this PC: leave out "
+                     + ", ".join(f"--{o}" for o in ai))
     if a.command == "render" and a.quality is not None and not 0 <= a.quality <= 63:
         parser.error("--quality must be between 0 and 63")
     if a.output and not a.output.parent.is_dir():
@@ -4553,9 +4605,10 @@ def cli(argv: list[str]) -> int:
 
     project = a.command == "render" and a.input.suffix.lower() in PROJECT_SUFFIXES
     asks = not project
-    if a.command == "render" and not project and not (a.look_for or a.prompt):
-        parser.error("a video to render needs --look-for or --prompt; or give a project")
-    s = _cli_settings(parser, a) if asks else None
+    if a.command == "render" and not project and not (a.look_for or a.prompt or a.faces):
+        parser.error("a video to render needs --look-for, --prompt or --faces; "
+                     "or give a project")
+    s = _cli_settings(parser, a) if asks and a.faces is None else None
     areas = None
     try:
         if project:
@@ -4577,7 +4630,14 @@ def cli(argv: list[str]) -> int:
             _say(f"{out} exists: add --force to replace it.")
             return 1
         info = probe(video)
-        if asks:
+        if asks and a.faces is not None:
+            areas = _cli_faces(a, video, info)
+            if not areas:
+                _say("No face found: no file written.")
+                return 3
+            _say(f"Found {len(areas)} face{'s' * (len(areas) != 1)}, each an area that moves "
+                 "with it.")
+        elif asks:
             areas = _cli_find(parser, a, video, info, s)
             if not areas:
                 _say("The AI found nothing to cover: no file written.")

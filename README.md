@@ -368,6 +368,7 @@ The same work without the window, for scripts or a folder of videos:
 blurbox find video.mp4 --look-for faces       # asks the AI, writes video.blurbox
 blurbox render video.blurbox                  # writes video_covered.mp4
 blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
+blurbox render video.mp4 --faces              # Face detection on this PC, no AI model
 ```
 
 `find` writes a project, which `render` renders and the window opens: open it
@@ -383,10 +384,18 @@ value from AI → Settings in the window:
   `--url`, `--model` and `--key`. Another provider brings its own URL and
   saved key, and needs `--model` (Ollama has a default one).
 
+`--faces` finds the faces as [Face detection](#face-detection) does instead
+of asking an AI model, and takes the options left out from AI → Face
+detection: `--faces yunet` or `--faces yolo` (at first, yunet; put it
+after the video, since `--faces video.mp4` takes the video for a model),
+`--box-size X` from 1 to 3 (at first 1.2), `--least-score S` between 0 and 1
+(at first 0.75 for yunet, 0.5 for yolo) and `--effect`. It looks at every
+frame, so it takes no `--every`, `--at` or AI model options.
+
 `render` writes next to the video unless `-o` says where, `--quality`
 sets the CRF, and `--gpu` encodes on the graphics card (see Output). A
 video given to `render` takes the same options as `find`, but needs
-`--look-for` or `--prompt`.
+`--look-for`, `--prompt` or `--faces`.
 Neither command replaces an existing file without `--force`. Progress goes to
 the error output; `blurbox find --help` and `blurbox render --help` list
 every option.

@@ -73,11 +73,56 @@ def test_find_writes_nothing_over_a_file_or_when_nothing_is_found(video, asked, 
     assert "nothing" in capsys.readouterr().err.lower()
 
 
+def test_find_faces_on_this_pc_with_the_saved_choices_or_the_options(video, asked, monkeypatch,
+                                                                     capsys):
+    used = []
+
+    def finder(name, score):
+        used.append((name, score))
+        return lambda bgr: [(100, 100, 40, 20)]
+    monkeypatch.setattr(bb, "face_finder", finder)
+    project = video.parent / "clip.blurbox"
+
+    def area():
+        [a] = bb.read_project(project)[1]
+        return a.mode, (a.x, a.y, a.w, a.h)
+    assert run("find", video, "--faces") == 0  # at first YuNet, with its own score
+    assert used == [("YuNet", 0.75)] and asked == []
+    assert area() == ("blur", (96, 98, 48, 24))  # 1.2 times as large, around its center
+    # The choices AI > Face detection saved
+    bb.save_settings({**bb.load_settings(), "face_model": "YOLOv9t-face", "face_effect": "black",
+                      "face_box_size": 1.5, "face_scores": {"YOLOv9t-face": 0.4}})
+    assert run("find", video, "--faces", "--force") == 0
+    assert used[-1] == ("YOLOv9t-face", 0.4) and area() == ("black", (90, 95, 60, 30))
+    # The options, which are not saved
+    assert run("find", video, "--faces", "yunet", "--box-size", "2", "--least-score", "0.6",
+               "--effect", "pixelate", "--force") == 0
+    assert used[-1] == ("YuNet", 0.6) and area() == ("pixelate", (80, 90, 80, 40))
+    assert run("find", video, "--faces", "yolo", "--force") == 0
+    assert used[-1] == ("YOLOv9t-face", 0.4)
+    assert bb.load_settings()["face_box_size"] == 1.5
+    # Found and covered in one go
+    assert run("render", video, "--faces") == 0
+    assert (video.parent / "clip_covered.mp4").stat().st_size > 0
+    monkeypatch.setattr(bb, "face_finder", lambda name, score: lambda bgr: [])
+    project.unlink()
+    capsys.readouterr()
+    assert run("find", video, "--faces") == 3 and not project.exists()
+    assert "no face" in capsys.readouterr().err.lower()
+
+
 def test_bad_arguments_exit_2_before_asking(video, asked, monkeypatch):
     monkeypatch.chdir(video.parent)  # where a relative -o would land
+    monkeypatch.setattr(bb, "face_finder", lambda *a: pytest.fail("looked for faces"))
     for args in [["--every", "0"], ["--every", "-1"], ["--at", "99"], ["--at", "x"],
                  ["--look-for", "cats"], ["--every", "1", "--at", "1"], ["--provider", "openai"],
-                 ["--provider", "other"], ["-o", "no_such_folder/p.json"]]:
+                 ["--provider", "other"], ["-o", "no_such_folder/p.json"],
+                 ["--faces", "dlib"], ["--faces", "--prompt", "cats"], ["--box-size", "2"],
+                 ["--least-score", "0.5"], ["--faces", "--box-size", "0.9"],
+                 ["--faces", "--box-size", "x"], ["--faces", "--least-score", "1"],
+                 ["--faces", "--least-score", "0"], ["--faces", "--every", "1"],
+                 ["--faces", "--at", "1"], ["--faces", "--model", "x"],
+                 ["--faces", "--provider", "ollama"]]:
         assert run("find", video, *args) == 2, args
     assert run("render", video) == 2  # a video to render needs something to look for
     for args in [["--quality", "-1"], ["--quality", "64"], ["-o", "out"], ["-o", "out.avi"],
@@ -203,4 +248,5 @@ def test_main_sends_subcommands_to_the_cli(monkeypatch, capsys):
     monkeypatch.setattr(bb.tk, "Tk", lambda: pytest.fail("the GUI started"))
     with pytest.raises(SystemExit) as e:
         bb.main()
-    assert e.value.code == 0 and "--look-for" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert e.value.code == 0 and "--look-for" in out and "--faces" in out
