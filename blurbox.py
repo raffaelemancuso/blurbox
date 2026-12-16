@@ -297,6 +297,10 @@ class Area:
         return min(range(len(self.ranges)),
                    key=lambda i: max(self.ranges[i][0] - t, t - self.ranges[i][1]))
 
+    def place(self, i: int) -> tuple[int, int, int, int]:
+        """Range `i`'s box; x/y/w/h for ranges set without places."""
+        return self.places[i] if i < len(self.places) else (self.x, self.y, self.w, self.h)
+
     def move(self, dx: int, dy: int):
         """Shift the area, every place and key with it."""
         self.x, self.y = self.x + dx, self.y + dy
@@ -312,9 +316,7 @@ class Area:
         place in the range shown then."""
         k = self.keys
         if not k:
-            if self.places:
-                return self.places[self.range_at(t)]
-            return self.x, self.y, self.w, self.h
+            return self.place(self.range_at(t)) if self.ranges else (self.x, self.y, self.w, self.h)
         if t <= k[0][0]:
             return k[0][1:]
         for (t0, *a), (t1, *b) in zip(k, k[1:]):
@@ -2711,8 +2713,13 @@ class App:
         self.cancel_edit_btn = tb.Button(row, text="Cancel", command=self.cancel_edit)
         tb.Button(row, text="Remove", icon="trash3", bootstyle="danger-outline",
                   command=self.remove_range).pack(side="right")
-        self.range_list = tb.Listbox(sec, height=4, exportselection=False, activestyle="none")
-        self.range_list.grid(row=3, column=0, columnspan=3, sticky="ew")
+        lf = tb.Frame(sec)
+        lf.grid(row=3, column=0, columnspan=3, sticky="ew")
+        self.range_list = tb.Listbox(lf, height=4, exportselection=False, activestyle="none")
+        bar = tb.Scrollbar(lf, orient="vertical", command=self.range_list.yview)
+        self.range_list.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.range_list.pack(side="left", fill="x", expand=True)
         self.range_list.bind("<<ListboxSelect>>", self._range_selected)
         self.range_list.bind("<Double-Button-1>", lambda e: self.edit_range())
         tb.Label(sec, text="No ranges = always (start to end). Each range has its own "
@@ -3394,6 +3401,8 @@ class App:
         self.area_list.delete(self.cur)
         self.area_list.insert(self.cur, a.label(self.cur))
         self.area_list.selection_set(self.cur)
+        if a.ranges:  # each range's entry says where it is
+            self._refresh_ranges()
         self.schedule_redraw()
 
     def _area_selected(self, _):
@@ -3719,10 +3728,19 @@ class App:
         self.timeline.redraw()
 
     def _refresh_ranges(self):
+        """List the selected area's ranges, each with where it is, keeping
+        the range selected and the scroll position."""
+        sel, top = self.range_list.curselection(), self.range_list.yview()[0]
         self.range_list.delete(0, "end")
         a = self.current()
-        for s, e in a.ranges if a else []:
-            self.range_list.insert("end", f"{fmt_time(s)}  →  {fmt_time(e)}")
+        for i, (s, e) in enumerate(a.ranges if a else []):
+            where = ("whole frame" if a.full else "moving" if a.keys else
+                     "{2}×{3} at {0},{1}".format(*a.place(i)))
+            self.range_list.insert("end", f"{fmt_time(s)}  →  {fmt_time(e)},  {where}")
+        for i in sel:
+            if i < self.range_list.size():
+                self.range_list.selection_set(i)
+        self.range_list.yview_moveto(top)
         if hasattr(self, "timeline"):
             self.timeline.redraw()
 

@@ -599,14 +599,22 @@ def test_each_time_range_of_an_area_is_placed_on_its_own(app):
     drag(app, (30, 30), (130, 80))  # moves the range shown, only
     a = app.areas[0]
     assert a.rect_at(2.5) == (110, 60, 40, 40) and a.rect_at(0.5) == (10, 10, 40, 40)
+    # Each range says where it is, and stays selected as it moves
+    assert app.range_list.get(1).endswith("40×40 at 110,60")
+    assert app.range_list.curselection() == (1,)
     assert pick(0) == [10, 10, 40, 40] and pick(1) == [110, 60, 40, 40]
     app.start_text.set("1.2")
     app.end_text.set("1.5")
     app.add_range()  # a new range starts where the nearest one is
     assert a.rect_at(1.3) == (10, 10, 40, 40)
+    assert app.range_list.get(1).endswith("40×40 at 10,10")
+    bars = [w for w in app.range_list.master.winfo_children() if w.winfo_class() == "TScrollbar"]
+    assert bars and app.range_list.cget("yscrollcommand")
     # Time ranges come before the position and effect they hold
-    side = app.range_list.master.master
-    titles = [w.cget("text") for w in side.pack_slaves() if w.winfo_class() == "TLabel"]
+    side = app.range_list
+    while "Time ranges" not in (titles := [w.cget("text") for w in side.pack_slaves()
+                                           if w.winfo_class() == "TLabel"]):
+        side = side.master
     assert titles.index("Time ranges") < titles.index("Selected area")
 
 
