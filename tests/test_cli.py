@@ -363,6 +363,23 @@ def test_render_a_video_in_one_go_but_never_over_its_input_or_an_output(video, a
     assert asked[0][0] == bb.AI_PRESETS["Number plates"]
 
 
+def test_render_never_writes_its_temporary_file_over_the_video_or_a_file_of_yours(
+        video, monkeypatch):
+    seen = []
+    monkeypatch.setattr(bb, "run_ffmpeg", lambda cmd, *a, **k: seen.append(cmd) or (1, "boom"))
+    # The video is named like the temporary file of clip.mp4
+    src = video.rename(video.parent / "clip.part.mp4")
+    assert run("find", src, "-o", video.parent / "p.blurbox") == 0
+    before = src.read_bytes()
+    assert run("render", video.parent / "p.blurbox", "-o", video) == 1
+    assert src.read_bytes() == before and seen == []
+    # A file of yours with the temporary name is not overwritten without --force
+    mine = video.parent / "out.part.mp4"
+    mine.write_bytes(b"mine")
+    assert run("render", video.parent / "p.blurbox", "-o", video.parent / "out.mp4") == 1
+    assert mine.read_bytes() == b"mine" and seen == []
+
+
 def test_the_cli_refuses_a_missing_or_old_ffmpeg_before_asking(video, asked, monkeypatch, capsys):
     with monkeypatch.context() as m:
         m.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")

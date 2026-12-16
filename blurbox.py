@@ -5337,6 +5337,15 @@ def cli(argv: list[str]) -> int:
         if out.exists() and not a.force:
             _say(f"{out} exists: add --force to replace it.")
             return 1
+        # Written under a temporary name first, so a failed render or Ctrl+C
+        # leaves no half-written video and keeps an earlier file in place
+        part = out.with_name(f"{out.stem}.part{out.suffix}")
+        if a.command == "render" and part.resolve() == video.resolve():
+            _say(f"The temporary file {part} would replace the video: choose another output.")
+            return 1
+        if a.command == "render" and part.exists() and not a.force:
+            _say(f"{part} exists: add --force to replace it.")
+            return 1
         info = probe(video)
         if asks and here:
             areas = _cli_faces(a, video, info, what)
@@ -5358,9 +5367,6 @@ def cli(argv: list[str]) -> int:
                            encoding="utf-8", newline="\n")
             _say(f"Project written: {out}")
             return 0
-        # Written under a temporary name first, so a failed render or Ctrl+C
-        # leaves no half-written video and keeps an earlier file in place
-        part = out.with_name(f"{out.stem}.part{out.suffix}")
         cmd, notes = render_command(video, info, areas, part, crf, a.gpu)
         for n in notes:
             _say(f"Note: {n}")
