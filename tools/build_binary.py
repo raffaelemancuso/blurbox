@@ -16,8 +16,7 @@ A folder rather than a single file, which would unpack all of it (about
 console, for the window, and blurbox-cli.exe, with one, for the command line
 (blurbox-cli find ..., blurbox-cli render ...); on Linux, blurbox does both.
 
-The release workflow runs it on Windows only (Linux users install the
-package with uv or pipx); locally, on Windows or Linux:
+The release workflow runs it on Windows and on Linux; locally:
 
     uv run --with pyinstaller python tools/build_binary.py
 
