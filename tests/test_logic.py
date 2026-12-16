@@ -486,12 +486,12 @@ def test_merge_bridges_missed_samples_up_to_its_patience():
 def test_merge_lasts_to_the_end_of_the_video_for_what_is_seen_in_the_last_sample():
     box = (100, 100, 50, 50)
     samples = [(i * 0.25, [box]) for i in range(16)]  # the last sample at 3.75 s of 4
-    (rect, rng), = bb.merge_detections(samples, 0.25, 4.0, 640, 360)
+    (_, rng), = bb.merge_detections(samples, 0.25, 4.0, 640, 360)
     assert rng == (0.0, 4.0)  # not 3.875: the frames after it have no sample
-    (rect, rng, keys), = bb.merge_detections(samples, 0.25, 4.0, 640, 360, moving=True)
+    (_, rng, _), = bb.merge_detections(samples, 0.25, 4.0, 640, 360, moving=True)
     assert rng == (0.0, 4.0)
     # What was gone from the last sample ends half a step after its last one
-    (rect, rng), = bb.merge_detections(samples[:-1] + [(3.75, [])], 0.25, 4.0, 640, 360)
+    (_, rng), = bb.merge_detections(samples[:-1] + [(3.75, [])], 0.25, 4.0, 640, 360)
     assert rng == (0.0, 3.625)
 
 
@@ -523,7 +523,7 @@ def test_merge_of_a_long_track_takes_time_in_proportion_to_its_length():
     box = (100, 100, 50, 50)  # a face on screen for an hour, found every frame
     samples = [(i / 30, [box]) for i in range(5000)]
     start = time.perf_counter()
-    (rect, rng, keys), = bb.merge_detections(samples, 1 / 30, 5000 / 30, 640, 360,
+    (_, rng, keys), = bb.merge_detections(samples, 1 / 30, 5000 / 30, 640, 360,
                                              moving=True, patience=3, grow=0)
     assert time.perf_counter() - start < 1.5  # quadratic: 9 s
     assert len(keys) == 5000 and rng[0] == 0.0
@@ -752,6 +752,42 @@ def test_a_local_request_waits_for_those_queued_before_it(monkeypatch):
 
 def test_project_data_roundtrip(tmp_path):
     video = tmp_path / "v" / "clip.mp4"
+def test_detect_retries_dropped_connections_and_timeouts_as_it_does_busy_servers(monkeypatch):
+    import socket
+    import urllib.error
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            return b'{"choices": [{"message": {"content": "[]"}}]}'
+    errors, slept = [], []
+
+    def urlopen(req, timeout):
+        if errors:
+            raise errors.pop(0)
+        return Reply()
+    monkeypatch.setattr(bb.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(bb.time, "sleep", slept.append)
+    s = {**bb.AI_DEFAULTS, "url": "https://api.example.com/v1", "model": "m"}
+    img = Image.new("RGB", (10, 10))
+    errors[:] = [urllib.error.URLError(ConnectionResetError()), TimeoutError(),
+                 urllib.error.URLError(TimeoutError())]
+    assert bb.detect(img, "faces", s) == [] and slept == [1, 2, 4] and not errors
+    # After as many tries as for a busy server, the error is reported
+    errors[:] = [TimeoutError()] * (bb.AI_RETRIES + 1)
+    with pytest.raises(RuntimeError, match="Cannot reach"):
+        bb.detect(img, "faces", s)
+    # Another failure (a name that does not resolve) is not tried again
+    errors[:] = [urllib.error.URLError(socket.gaierror())]
+    with pytest.raises(RuntimeError, match="Cannot reach"):
+        bb.detect(img, "faces", s)
+
+
     video.parent.mkdir()
     video.write_bytes(b"")
     path = tmp_path / "p" / "clip_blurbox.json"
@@ -933,7 +969,7 @@ def test_find_faces_goes_on_after_a_dropped_frame_to_the_end_of_the_clip(tmp_pat
                         lambda name, score, **_: lambda bgr: [(100, 100, 40, 40)])
     seen = []
     info = bb.probe(video)
-    (rect, rng, keys), = bb.find_faces(video, info, "YuNet", threading.Event(), lambda p: None,
+    (_, rng, _), = bb.find_faces(video, info, "YuNet", threading.Event(), lambda p: None,
                                        lambda t, boxes: seen.append(t))
     assert seen[-1] > info.duration - 0.1 and rng[1] >= info.duration - 0.05
 

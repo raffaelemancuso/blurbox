@@ -1053,7 +1053,7 @@ TRACK_PX = 16  # follow an object on crops averaged down so its box is about thi
 TRACK_TOL = 1  # px: a moving area keeps only the keys a straight line misses by more
 AI_IMAGE_PX = 1024  # longest side of the frame sent to the model
 AI_WORKERS = 4  # requests at a time: Ollama took 1.1 s a frame so, 3 s one at a time
-AI_RETRIES = 3  # tries again after a rate limit (429) or a server error (5xx)
+AI_RETRIES = 3  # tries again after a rate limit (429), a server error (5xx) or a dropped connection
 # Providers with an OpenAI-compatible chat API: name -> (API URL, key variable)
 AI_PROVIDERS = {
     "Ollama (local)": ("http://localhost:11434/v1", ""),
@@ -1278,7 +1278,12 @@ def detect(img: Image.Image, prompt: str, s: dict) -> list["Rect"]:
             else:
                 raise RuntimeError(f"HTTP {e.code} from {url}: {msg}") from None
         except OSError as e:  # no connection, refused, timed out
-            raise RuntimeError(f"Cannot reach {url}: {getattr(e, 'reason', e)}") from None
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, (ConnectionError, TimeoutError)) and retries < AI_RETRIES:
+                time.sleep(2 ** retries)  # a dropped connection: try again, as for a 5xx
+                retries += 1
+            else:
+                raise RuntimeError(f"Cannot reach {url}: {reason}") from None
         except (ValueError, KeyError, IndexError, TypeError):
             raise RuntimeError(f"Unexpected reply from {url}") from None
     return parse_boxes(text, *img.size)
