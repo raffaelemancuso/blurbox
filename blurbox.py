@@ -1523,7 +1523,7 @@ def track_keys(frames, tracks: list[list[tuple]], fps: float, reach: float) -> l
     straight line between the model's, less those a straight line can do
     without."""
     pad = 0.5 / fps
-    recent: deque = deque(maxlen=int(reach * fps) + 2)  # for following backwards
+    recent: deque | None = None  # for following backwards; made at the first frame
     paths = [[] for _ in tracks]  # (t, cx, cy)
     state = [None] * len(tracks)  # None: not started; "done"; or the follow under way
 
@@ -1531,6 +1531,10 @@ def track_keys(frames, tracks: list[list[tuple]], fps: float, reach: float) -> l
         return k[1] + k[3] / 2, k[2] + k[4] / 2
 
     for t, gray in frames:
+        if recent is None:
+            # shortcut: at most ~200 MB of frames, as FrameReader keeps, so a long step at high
+            # resolution follows back only part of the reach; upgrade by keeping scaled-down frames
+            recent = deque(maxlen=max(2, min(int(reach * fps) + 2, int(200e6 // gray.nbytes))))
         recent.append((t, gray))
         for i, keys in enumerate(tracks):
             st = state[i]

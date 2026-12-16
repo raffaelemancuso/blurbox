@@ -589,6 +589,24 @@ def test_simplifying_thousands_of_jittering_keys_keeps_the_same_keys_and_stays_q
     assert elapsed < 1.0  # the loop over keys in Python: about 3 s
 
 
+def test_tracking_backwards_keeps_at_most_about_200_mb_of_frames():
+    import weakref
+
+    import numpy as np
+    alive, peak = [], [0]
+
+    def frames():  # 2 MB gray frames: a 10 s reach at 60 fps would keep 600 of them
+        for k in range(150):
+            gray = np.zeros((1000, 2000), np.uint8)
+            alive.append(weakref.ref(gray))
+            yield k / 60, gray
+            peak[0] = max(peak[0], sum(r() is not None for r in alive))
+    key = (149 / 60, 1000, 400, 40, 40)  # the first key is on the last frame
+    keys, = bb.track_keys(frames(), [[key, (key[0] + 1, *key[1:])]], fps=60.0, reach=10.0)
+    assert peak[0] * 2e6 <= 200e6 + 3 * 2e6  # the buffer, the frame in hand and the next
+    assert keys[0][0] < key[0]  # it still follows back, as far as the buffer goes
+
+
 def test_tracking_a_close_up_stays_quick():
     import math
     import time
@@ -734,24 +752,6 @@ def test_detect_retries_busy_servers_a_few_times_and_reports_errors(fake_api):
         bb.detect(Image.new("RGB", (10, 10)), "p", {**bb.AI_DEFAULTS, "url": fake_api.url})
 
 
-def test_a_local_request_waits_for_those_queued_before_it(monkeypatch):
-    """A local server may answer the requests sent at once one after the
-    other: the last one waits for the others before its own answer."""
-    seen = []
-
-    def urlopen(req, timeout):
-        seen.append(timeout)
-        raise OSError("refused")
-    monkeypatch.setattr(bb.urllib.request, "urlopen", urlopen)
-    for url in ("http://localhost:11434/v1", "https://api.openai.com/v1"):
-        with pytest.raises(RuntimeError):
-            bb.detect(Image.new("RGB", (64, 64)), "faces",
-                      {**bb.AI_DEFAULTS, "url": url, "workers": "3"})
-    assert seen == [120 * 3, 120]  # local, then not
-
-
-def test_project_data_roundtrip(tmp_path):
-    video = tmp_path / "v" / "clip.mp4"
 def test_detect_retries_dropped_connections_and_timeouts_as_it_does_busy_servers(monkeypatch):
     import socket
     import urllib.error
@@ -788,6 +788,24 @@ def test_detect_retries_dropped_connections_and_timeouts_as_it_does_busy_servers
         bb.detect(img, "faces", s)
 
 
+def test_a_local_request_waits_for_those_queued_before_it(monkeypatch):
+    """A local server may answer the requests sent at once one after the
+    other: the last one waits for the others before its own answer."""
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append(timeout)
+        raise OSError("refused")
+    monkeypatch.setattr(bb.urllib.request, "urlopen", urlopen)
+    for url in ("http://localhost:11434/v1", "https://api.openai.com/v1"):
+        with pytest.raises(RuntimeError):
+            bb.detect(Image.new("RGB", (64, 64)), "faces",
+                      {**bb.AI_DEFAULTS, "url": url, "workers": "3"})
+    assert seen == [120 * 3, 120]  # local, then not
+
+
+def test_project_data_roundtrip(tmp_path):
+    video = tmp_path / "v" / "clip.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
     path = tmp_path / "p" / "clip_blurbox.json"
