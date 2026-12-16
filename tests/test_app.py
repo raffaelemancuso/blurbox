@@ -910,13 +910,26 @@ def test_find_in_this_frame_shows_the_boxes_to_try_the_settings_without_adding_a
             pump(app)
         pump(app)
 
-    app.outlines.set(False)  # hides the areas' yellow outlines, not what was found
     tried("0.3")
     assert calls == [(bb.OBJECT_MODEL, 0.3, ("person",)), (app.info.height, app.info.width, 3)]
     assert [box for _, box in app.scan_boxes] == [(6, 16, 48, 48)]  # 1.2 times, around it
     assert app.scan_mode == "blur" and app.canvas.find_withtag("scanbox")
-    assert "1 object in this frame" in w.tried.cget("text")
+    said = w.tried.cget("text")
+    assert "1 object in this frame" in said and "with a cyan outline" in said
     assert app.areas == [] and w.winfo_exists()  # nothing added; try again at will
+    # The message says what shows, and follows the switches
+    app.outlines.set(False)
+    pump(app)
+    said = w.tried.cget("text")
+    assert not app.canvas.find_withtag("scanbox")
+    assert "1 object in this frame" in said and "Outlines (L) is off" in said
+    app.show_effect.set(False)
+    pump(app)
+    assert "not shown" in w.tried.cget("text")
+    app.show_effect.set(True)
+    app.outlines.set(True)
+    pump(app)
+    assert "with a cyan outline" in w.tried.cget("text") and app.canvas.find_withtag("scanbox")
     assert bb.load_settings()["object_score"] == 0.3  # the window starts from it next time
     tried("0.6")
     assert app.scan_boxes == [] and not app.canvas.find_withtag("scanbox")

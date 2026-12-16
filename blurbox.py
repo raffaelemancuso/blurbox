@@ -3131,6 +3131,10 @@ class FaceWindow(Dialog):
         row(None, self.tried, column=0, columnspan=2, sticky="w")
         self.tried.grid_remove()
         self.tries = 0  # Find in this frame's runs: only the latest one's boxes show
+        self.found = None  # what the latest found: (how many, notes), said in self.tried
+        # The message says how they show, so it follows the switches that show them
+        self.traces = [(v, v.trace_add("write", lambda *_: self._say_tried()))
+                       for v in (app.outlines, app.show_effect)]
         buttons = tb.Frame(body)
         row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
         tb.Button(buttons, text="Close", bootstyle="secondary",
@@ -3144,7 +3148,8 @@ class FaceWindow(Dialog):
                                  bootstyle="primary-outline", command=self._try)
         self.try_btn.pack(side="right", padx=(0, 6))
         tb.ToolTip(self.try_btn, text=f"Look for {what} in the frame on screen only, and show "
-                                      "them on it with a cyan outline, without adding areas: "
+                                      "them on it (with a cyan outline while Outlines is on), "
+                                      "without adding areas: "
                                       "to try the settings before the whole video")
         self.bind("<Escape>", lambda e: self.destroy())
 
@@ -3223,6 +3228,7 @@ class FaceWindow(Dialog):
         name, mode, scale, score, gpu, kinds = got
         self.tries += 1
         n, t, frame, (w, h) = self.tries, app._now(), app.frame, (app.info.width, app.info.height)
+        self.found = None
         self.tried.config(text="Looking in this frame…")
         self.tried.grid()
 
@@ -3246,15 +3252,32 @@ class FaceWindow(Dialog):
             return
         app.scan_boxes, app.scan_mode, app.scan_step = [(t, b) for b in result], mode, 0.0
         app.schedule_redraw()
+        self.found = (len(result), notes)
+        self._say_tried()
+
+    def _say_tried(self):
+        """What the latest Find in this frame found, and how it shows: with a
+        cyan outline only while Outlines is on, else through the effect only
+        while Show effect is on, else not at all."""
+        if self.found is None or not self.winfo_exists():
+            return
+        (k, notes), app = self.found, self.app
         one, many = {"faces": ("face", "faces"), "text": ("piece of text", "pieces of text"),
                      "objects": ("object", "objects"), "plates": ("plate", "plates")}[self.what]
-        k = len(result)
-        self.tried.config(text=" ".join([
-            f"{k} {one if k == 1 else many} in this frame, shown on it with a cyan outline: "
-            "change the settings and try again, or find them in the whole video." if k else
-            f"No {one} in this frame: lower the least score, or try another frame.", *notes]))
+        if not k:
+            text = f"No {one} in this frame: lower the least score, or try another frame."
+        else:
+            shown = ("shown on it with a cyan outline" if app.outlines.get() else
+                     "shown on it with the effect only, since Outlines (L) is off: turn it on "
+                     "to see their cyan outline" if app.show_effect.get() else
+                     "not shown, since Show effect (E) and Outlines (L) are off")
+            text = (f"{k} {one if k == 1 else many} in this frame, {shown}. Change the "
+                    "settings and try again, or find them in the whole video.")
+        self.tried.config(text=" ".join([text, *notes]))
 
     def destroy(self):
+        for v, name in getattr(self, "traces", []):
+            v.trace_remove("write", name)
         if self.tries and not self.app.scan_cancel and self.app.scan_boxes:
             self.app.scan_boxes = []  # the boxes tried go with the window
             self.app.schedule_redraw()
@@ -4155,11 +4178,11 @@ class App:
                                (c[2], c[3]), (mx, c[3]), (c[0], c[3]), (c[0], my)]:
                     self.canvas.create_rectangle(hx - 4, hy - 4, hx + 4, hy + 4, fill="white",
                                                  outline="black", tags="rect")
-        for _, (x, y, w, h) in self._scan_items(t):
+        for _, (x, y, w, h) in self._scan_items(t) if self.outlines.get() else []:
             c = [self.offx + x * self.scale, self.offy + y * self.scale,
                  self.offx + (x + w) * self.scale, self.offy + (y + h) * self.scale]
             # Cyan: what the model has found so far, until the scan's areas come, or
-            # what Find in this frame found. Not areas, so Outlines off keeps it
+            # what Find in this frame found (its window says when Outlines hides it)
             self.canvas.create_rectangle(*c, outline="black", width=4, tags=("rect", "scanbox"))
             self.canvas.create_rectangle(*c, outline="#30d0ff", width=2, tags=("rect", "scanbox"))
 

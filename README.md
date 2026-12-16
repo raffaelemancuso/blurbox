@@ -140,8 +140,8 @@ Each window has:
   detection always runs on the CPU.
 
 To try the settings, **Find in this frame** looks in the frame on screen
-only and shows what it finds there with a cyan outline and the effect,
-without adding areas; the window stays open, so you can change the settings
+only and shows what it finds there with the effect and, with Outlines on,
+a cyan outline, without adding areas; the window stays open, so you can change the settings
 and try again. **Find in the whole video** adds the areas.
 
 Face detection also lets you pick the model: YuNet-n finds the smallest
