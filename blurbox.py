@@ -4557,13 +4557,17 @@ class App:
             a = self.current(create=True)
             if a.full:  # it has no rectangle to redraw: start a new area
                 self.new_area()
-            self.drag = ("new", vx, vy)
+            self.drag = ("click", (vx, vy), (e.x, e.y))  # a "new" drag once it moves
 
     def _motion(self, e):
         if not self.drag or self.cur is None:
             return
         vx, vy = self._to_video(e.x, e.y)  # already clamped to the frame
         kind, a, b = self.drag
+        if kind == "click":  # a click that slips a pixel or two is not a drag
+            if max(abs(e.x - b[0]), abs(e.y - b[1])) < Timeline.DRAG_PX:
+                return
+            self.drag = kind, a, b = ("new", *a)
         if kind == "move":
             _, _, w, h = self.areas[self.cur].rect_at(self._now())
             x = min(max(vx - a, 0), self.info.width - w)

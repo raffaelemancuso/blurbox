@@ -204,6 +204,16 @@ def test_draw_select_and_move_areas(app):
     assert rect(app, 1) == pytest.approx((20, 20, 80, 60), abs=2)
 
 
+def test_a_click_on_the_frame_that_slips_a_pixel_keeps_the_selected_area(app):
+    drag(app, (20, 20), (120, 80))
+    x, y = to_canvas(app, 250, 200)  # empty space
+    app.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+    app.canvas.event_generate("<B1-Motion>", x=x + 1, y=y)  # a hand's slip, not a drag
+    app.canvas.event_generate("<ButtonRelease-1>", x=x + 1, y=y)
+    pump(app)
+    assert rect(app) == pytest.approx((20, 20, 100, 60), abs=2)
+
+
 def test_resize_and_cursor(app):
     app.new_area()
     app.set_rect(100, 60, 80, 60)
