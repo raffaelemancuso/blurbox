@@ -1,14 +1,17 @@
 """The command line, blurbox find and blurbox render, with a fake model that
 finds one box in every frame. Needs ffmpeg for the test videos."""
 
+import importlib.util
 import json
 import shutil
 import sys
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 import blurbox as bb
+from blurbox import Area
 
 pytestmark = pytest.mark.media
 
@@ -241,6 +244,41 @@ def test_the_cli_refuses_a_missing_or_old_ffmpeg_before_asking(video, asked, mon
     monkeypatch.setattr(bb, "FFMPEG", None)
     assert run("find", video) == 1
     assert "ffmpeg" in capsys.readouterr().err
+
+
+def test_face_stats_counts_the_areas_of_a_project_and_compares_two(video, tmp_path, capsys):
+    spec = importlib.util.spec_from_file_location(
+        "face_stats", Path(__file__).parents[1] / "tools" / "face_stats.py")
+    fs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fs)
+    still = Area(250, 150, 30, 30, "blur", ranges=[(1.0, 1.3)])  # on for less than 0.5 s
+    old = [Area(10, 10, 230, 40, "blur", ranges=[(0.0, 2.75)],
+                keys=[(0.0, 10, 10, 40, 40), (2.5, 200, 10, 40, 40)]),
+           still,
+           # 270 px in 0.1 s: handed from one face to another
+           Area(10, 150, 290, 20, "blur", ranges=[(0.0, 1.2)],
+                keys=[(0.0, 10, 150, 20, 20), (1.0, 10, 150, 20, 20), (1.1, 280, 150, 20, 20)])]
+    new = [Area(10, 10, 236, 40, "blur", ranges=[(0.0, 2.75)],
+                keys=[(0.0, 10, 10, 40, 40), (2.5, 206, 10, 40, 40)]),
+           still,
+           Area(10, 150, 20, 20, "blur", ranges=[(0.0, 1.2)],
+                keys=[(0.0, 10, 150, 20, 20), (1.2, 10, 150, 20, 20)])]
+    assert fs.stats(old) == (1, [(3, 1.0, 1.1, 270)])
+    assert fs.stats(new) == (1, [])
+    p1, p2, p3 = fs.pairs(old, new, 0.05)
+    assert p1[:2] == (1, 1) and p1[2] == pytest.approx(6, abs=1)
+    assert p2[:3] == (2, 2, 0)  # the still area, nearer than the moving one on as long
+    assert p3[:3] == (3, 3, 270)
+    paths = []
+    for name, areas in (("old", old), ("new", new)):
+        paths.append(tmp_path / f"{name}.blurbox")
+        paths[-1].write_text(json.dumps(bb.project_data(video, paths[-1], areas, 18)),
+                             encoding="utf-8")
+    png = tmp_path / "differ.png"
+    assert fs.main([str(p) for p in paths] + ["--png", str(png)]) == 0
+    out = capsys.readouterr().out
+    assert "3 areas, 1 shorter than 0.5 s, 1 jump" in out and "area 3 -> 3: 270 px" in out
+    assert Image.open(png).size == (5 * 320, 240)  # 5 frames around where they differ most
 
 
 def test_main_sends_subcommands_to_the_cli(monkeypatch, capsys):

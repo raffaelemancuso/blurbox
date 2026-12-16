@@ -432,16 +432,29 @@ supported yet.
 
 ```sh
 uv sync            # creates .venv with the dependencies and pytest
-uv run pytest      # the test suite, about 30 s
+uv run pytest      # the test suite, about a minute
 ```
 
 `pyproject.toml` repeats the dependencies of the script's inline metadata
 (which `uv run --script` and the shortcut use); keep the two in sync.
 
-`tools/build_binary.py` builds the single-file program for the system it
-runs on (`uv run --with pyinstaller python tools/build_binary.py`; add
-`--console` for `blurbox-cli`); the publish workflow runs it on Windows and
-Linux for every release.
+`tools/build_binary.py` builds the ready-made program for the system it
+runs on, as a zipped folder in `dist/`
+(`uv run --with pyinstaller python tools/build_binary.py`); the publish
+workflow runs it on Windows and Linux for every release.
+
+`tools/face_stats.py` measures the areas of a project, to tune Face
+detection on a real video: how many, how many are on for less than 0.5 s,
+and the jumps (a box handed from one face to another). Given the project
+written before a change and the one written after, it pairs their areas,
+says how far apart each pair gets, and with `--png` draws the frames where
+they differ most:
+
+```sh
+uv run blurbox find video.mp4 --faces -o before.blurbox
+uv run blurbox find video.mp4 --faces -o after.blurbox   # after the change
+uv run python tools/face_stats.py before.blurbox after.blurbox --png differ.png
+```
 
 `tools/make_screenshot.py` retakes `docs/screenshot.png` after a change to
 the interface, on a hidden desktop, so no window shows while it runs;
@@ -462,7 +475,8 @@ The tests are in four files:
   keys, seeking, projects, the AI dialog and scan with a stand-in model);
   needs a display
 - `tests/test_cli.py`: `blurbox find` and `blurbox render` with a stand-in
-  model, from the arguments to the rendered file and the exit codes
+  model, from the arguments to the rendered file and the exit codes, and
+  `tools/face_stats.py`
 
 Tests that need ffmpeg or a display are skipped when these are missing;
 `-m "not gui"` or `-m "not media"` deselects them explicitly.
