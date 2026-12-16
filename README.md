@@ -314,27 +314,30 @@ each face is an area that moves with it. Clip from
 this PC, with no vision model or server, and adds an area that moves with
 each face:
 
-- **Model**: **YuNet** (recommended) is fast: about 0.05 s a frame at 1080p
-  on a laptop CPU. It finds faces from about 10 pixels wide to close-ups,
-  and now and then takes the back of a head for a face. **YOLOv9t-face** is
-  about 8 times slower, since it also looks at the frame in 640-pixel tiles
-  so as not to miss small faces, and takes fewer backs of heads for faces.
+- **Model**: **YuNet-n** (recommended) is fast: about 0.05 to 0.08 s a frame
+  at 1080p on a laptop CPU. It finds faces from about 10 pixels wide to
+  close-ups, and now and then takes the back of a head for a face.
+  **YuNet**, the one OpenCV ships, is a little faster and misses more small
+  faces (on a basketball video, YuNet-n found about 5% more), with fewer
+  boxes on what is not a face. **YOLOv9t-face** is about 8 times slower,
+  since it also looks at the frame in 640-pixel tiles so as not to miss
+  small faces, and takes fewer backs of heads for faces.
 - **Effect**: blur by default.
 - **Box size**: how many times as large as the face found each area is,
   around its center, from 1 to 3: 1.2 by default, 20% larger, so the edges
   of the face stay covered as it moves.
 - **Least score**: how sure the model must be that a box is a face, between
-  0 and 1, kept for each model: 0.75 for YuNet and 0.5 for YOLOv9t-face by
-  default. Higher, fewer boxes on what is not a face (a window, a shirt) and
-  more faces missed; lower, the other way round. On the basketball video
-  below, YuNet at 0.6 added boxes on windows and shirts, and at 0.85 missed
-  faces.
+  0 and 1, kept for each model: 0.75 for YuNet-n, 0.6 for YuNet and 0.5 for
+  YOLOv9t-face by default. Higher, fewer boxes on what is not a face (a
+  window, a shirt) and more faces missed; lower, the other way round. On the
+  basketball video below, YuNet-n at 0.6 added boxes on windows and shirts,
+  and at 0.85 missed faces.
 
 The window remembers its choices, in `settings.json`.
 
 It looks at every frame, up to 30 a second (every second frame of a 60 fps
 video), with frames larger than 1080p scaled down to it (a 4K frame is
-looked at as 1920×1080), and YuNet also at a third of that size, for faces
+looked at as 1920×1080), and the YuNets also at a third of that size, for faces
 close to the camera. Each face becomes a moving area, on from the frame it
 is first seen to the last. A face unseen for up to a second (a turn, a hand
 in front) stays the same area if it is found again near where it was, and is
@@ -354,9 +357,10 @@ no GPU support.
 
 The first time, blurbox downloads the model into the settings folder
 (`%APPDATA%\blurbox\models` on Windows, `~/.config/blurbox/models` on Linux)
-and checks it against its SHA-256: YuNet, 0.3 MB, is YuNet-n from
+and checks it against its SHA-256. YuNet-n and YuNet, 0.3 MB each, are from
 [ShiqiYu/libfacedetection.train](https://github.com/ShiqiYu/libfacedetection.train)
-(BSD-3-Clause), which finds more small faces than the YuNet OpenCV ships;
+(BSD-3-Clause): YuNet is the network of the file OpenCV ships, in a form
+that takes frames of any size, and finds the same faces to the pixel.
 YOLOv9t-face, 7 MB, is from
 [lindevs/yolov9-face](https://github.com/lindevs/yolov9-face) (MIT).
 
@@ -386,10 +390,11 @@ value from AI → Settings in the window:
 
 `--faces` finds the faces as [Face detection](#face-detection) does instead
 of asking an AI model, and takes the options left out from AI → Face
-detection: `--faces yunet` or `--faces yolo` (at first, yunet; put it
+detection: `--faces yunet-n`, `--faces yunet` or `--faces yolo` (at first,
+yunet-n; put it
 after the video, since `--faces video.mp4` takes the video for a model),
 `--box-size X` from 1 to 3 (at first 1.2), `--least-score S` between 0 and 1
-(at first 0.75 for yunet, 0.5 for yolo) and `--effect`. It looks at every
+(at first 0.75 for yunet-n, 0.6 for yunet, 0.5 for yolo) and `--effect`. It looks at every
 frame, so it takes no `--every`, `--at` or AI model options.
 
 `render` writes next to the video unless `-o` says where, `--quality`

@@ -89,8 +89,8 @@ def test_find_faces_on_this_pc_with_the_saved_choices_or_the_options(video, aske
     def area():
         [a] = bb.read_project(project)[1]
         return a.mode, (a.x, a.y, a.w, a.h)
-    assert run("find", video, "--faces") == 0  # at first YuNet, with its own score
-    assert used == [("YuNet", 0.75)] and asked == []
+    assert run("find", video, "--faces") == 0  # at first YuNet-n, with its own score
+    assert used == [("YuNet-n", 0.75)] and asked == []
     assert area() == ("blur", (96, 98, 48, 24))  # 1.2 times as large, around its center
     # The choices AI > Face detection saved
     bb.save_settings({**bb.load_settings(), "face_model": "YOLOv9t-face", "face_effect": "black",
@@ -98,9 +98,11 @@ def test_find_faces_on_this_pc_with_the_saved_choices_or_the_options(video, aske
     assert run("find", video, "--faces", "--force") == 0
     assert used[-1] == ("YOLOv9t-face", 0.4) and area() == ("black", (90, 95, 60, 30))
     # The options, which are not saved
-    assert run("find", video, "--faces", "yunet", "--box-size", "2", "--least-score", "0.6",
+    assert run("find", video, "--faces", "yunet-n", "--box-size", "2", "--least-score", "0.6",
                "--effect", "pixelate", "--force") == 0
-    assert used[-1] == ("YuNet", 0.6) and area() == ("pixelate", (80, 90, 80, 40))
+    assert used[-1] == ("YuNet-n", 0.6) and area() == ("pixelate", (80, 90, 80, 40))
+    assert run("find", video, "--faces", "yunet", "--force") == 0  # OpenCV's
+    assert used[-1] == ("YuNet", 0.6)
     assert run("find", video, "--faces", "yolo", "--force") == 0
     assert used[-1] == ("YOLOv9t-face", 0.4)
     assert bb.load_settings()["face_box_size"] == 1.5

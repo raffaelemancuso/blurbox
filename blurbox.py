@@ -41,7 +41,7 @@ ordinary area, active while the object is seen. Any OpenAI-compatible API
 works: Ollama or LM Studio on this PC, or a cloud provider.
 
 "Face detection" (AI -> Face detection) finds every face with a face
-detector on this PC (YuNet or YOLOv9t-face), at every frame, and adds an
+detector on this PC (YuNet-n, YuNet or YOLOv9t-face), at every frame, and adds an
 area that moves with each face.
 
 The render keeps the source's codec family (H.264, HEVC, VP9, AV1), bit
@@ -1123,7 +1123,7 @@ def ai_settings_path() -> Path:
 SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "outlines": True, "merge_same_time": True,
                      "merge_limit": True,
                      # AI > Face detection's choices; "face_scores": model -> least score
-                     "face_model": "YuNet", "face_effect": "blur", "face_box_size": 1.2,
+                     "face_model": "YuNet-n", "face_effect": "blur", "face_box_size": 1.2,
                      "face_scores": {}}
 
 
@@ -1624,25 +1624,32 @@ def scan_video(video: Path, info: "VideoInfo", prompt: str, s: dict, times: list
 # Face detection: a model on this PC, at every frame ----------------------------
 
 # Name -> (file, where it is downloaded from on first use, its SHA-256).
-# YuNet is YuNet-n (BSD-3-Clause), which finds more small faces than OpenCV's
-# 2023mar YuNet: 0.811 against 0.750 on the hard part of WIDER FACE, and about
-# 5% more faces on a basketball video. YOLOv9t-face is MIT.
+# YuNet-n (BSD-3-Clause) finds more small faces than YuNet: 0.811 against
+# 0.750 on the hard part of WIDER FACE, about 5% more faces on a basketball
+# video, with a few more boxes on what is not a face. YuNet is OpenCV's
+# (its 2023mar file) with any input size, as onnxruntime needs: the same
+# faces, to the pixel. YOLOv9t-face is MIT.
 FACE_MODELS = {
-    "YuNet": ("yunet_n_dynamic.onnx",
-              "https://raw.githubusercontent.com/ShiqiYu/libfacedetection.train/"
-              "02246e79b1e976c83d1e135a85e0628120c93769/onnx/yunet_n_dynamic.onnx",
-              "104ee26c71d5c270ce79a6b3dced91c91013260d29a6bf18f9296c5b8c4c2b12"),
+    "YuNet-n": ("yunet_n_dynamic.onnx",
+                ("https://raw.githubusercontent.com/ShiqiYu/libfacedetection.train/"
+                 "02246e79b1e976c83d1e135a85e0628120c93769/onnx/yunet_n_dynamic.onnx"),
+                "104ee26c71d5c270ce79a6b3dced91c91013260d29a6bf18f9296c5b8c4c2b12"),
+    "YuNet": ("yunet_s_dynamic.onnx",
+              ("https://raw.githubusercontent.com/ShiqiYu/libfacedetection.train/"
+               "02246e79b1e976c83d1e135a85e0628120c93769/onnx/yunet_s_dynamic.onnx"),
+              "daede24002cc8590f457998cc5e6c9e8b82f45f6bd969506a8913cd4ed10a2d3"),
     "YOLOv9t-face": ("yolov9t-face-lindevs.onnx",
-                     "https://github.com/lindevs/yolov9-face/releases/download/1.0.0/"
-                     "yolov9t-face-lindevs.onnx",
+                     ("https://github.com/lindevs/yolov9-face/releases/download/1.0.0/"
+                      "yolov9t-face-lindevs.onnx"),
                      "7766f85cecd7045a1b64cf3a89d94819c62cc5ff24b782b86bb0dec4f9e31964"),
 }
 FACE_RATE = 30  # frames looked at a second, at most
 FACE_PX = 1920  # longest side a frame is looked at with: a 4K frame at 1080p
 # The least score of a face (0 to 1) of each model, unless changed in the
 # Face detection window: YuNet-n at 0.6 put boxes on windows and shirts of a
-# basketball video, at 0.75 fewer and still on every face, at 0.85 it missed faces
-FACE_SCORES = {"YuNet": 0.75, "YOLOv9t-face": 0.5}
+# basketball video, at 0.75 fewer and still on every face, at 0.85 it missed
+# faces; YuNet and YOLO keep their authors' defaults
+FACE_SCORES = {"YuNet-n": 0.75, "YuNet": 0.6, "YOLOv9t-face": 0.5}
 YOLO_PX = 640  # the YOLO model's input: a square this wide, no other size
 TILE_OVERLAP = 96  # px, so a face on the edge of a tile is whole in the next
 FACE_PATIENCE = 1.0  # s a face may go unseen (in profile, behind an arm) and stay one area
@@ -1705,7 +1712,7 @@ def face_finder(name: str, score: float | None = None):
         return bgr if f == 1 else cv2.resize(bgr, (max(1, round(w * f)), max(1, round(h * f))),
                                              interpolation=cv2.INTER_AREA)
 
-    if name == "YuNet":
+    if name.startswith("YuNet"):
         net = cv2.FaceDetectorYN.create(path, "", (320, 320), least, 0.3, 5000)
 
         def find(bgr):
@@ -2718,7 +2725,8 @@ class FaceWindow(tk.Toplevel):
         self.shown = self.detector.get()
         self.detector.trace_add("write", lambda *_: self._model_chosen())
         self.choice_texts = {
-            "YuNet": "YuNet (recommended): fast, finds faces from tiny to close-up",
+            "YuNet-n": "YuNet-n (recommended): fast, finds faces from tiny to close-up",
+            "YuNet": "YuNet, OpenCV's: a little faster, misses more small faces",
             "YOLOv9t-face": "YOLOv9t-face: about 8 times slower, takes fewer backs of heads "
                             "for faces"}
         models = tb.Frame(body)
@@ -2743,8 +2751,8 @@ class FaceWindow(tk.Toplevel):
         row("Least score", least, sticky="w")
         row(None, tb.Label(body, text="It looks at every frame, up to 30 a second, on this PC: "
                                       "no frame is sent anywhere. The first time, the model is "
-                                      "downloaded (YuNet 0.3 MB, YOLO 7 MB).",
-                           bootstyle="secondary", wraplength=420, justify="left"),
+                                      "downloaded: 0.3 MB for a YuNet, 7 MB for YOLO.",
+                           bootstyle="secondary", wraplength=460, justify="left"),
             column=0, columnspan=2, sticky="w")
         buttons = tb.Frame(body)
         row(None, buttons, column=0, columnspan=2, sticky="e", pady=(12, 0))
@@ -4439,7 +4447,7 @@ class App:
 # Names on the command line for the prompts and providers of the AI dialog
 LOOK_FOR = {"faces": "Faces", "personal-data": "Personal data (text)",
             "number-plates": "Number plates", "screens": "Screens and documents"}
-FACES = {"yunet": "YuNet", "yolo": "YOLOv9t-face"}  # and of the face models
+FACES = {"yunet-n": "YuNet-n", "yunet": "YuNet", "yolo": "YOLOv9t-face"}  # and the face models
 CLI_PROVIDERS = {"ollama": "Ollama (local)", "lmstudio": "LM Studio (local)",
                  "gemini": "Google Gemini", "openai": "OpenAI", "anthropic": "Anthropic Claude",
                  "openrouter": "OpenRouter", "mistral": "Mistral", "groq": "Groq",
@@ -4552,15 +4560,15 @@ def cli(argv: list[str]) -> int:
         # const True: argparse checks a string const against the choices
         what.add_argument("--faces", nargs="?", const=True, choices=FACES,
                           help="cover the faces a face detector finds on this PC, at every "
-                               "frame, with no AI model: yunet or yolo (default: as in "
-                               "AI > Face detection, at first yunet)")
+                               "frame, with no AI model: yunet-n, yunet or yolo (default: as "
+                               "in AI > Face detection, at first yunet-n)")
         p.add_argument("--box-size", type=float, metavar="X",
                        help="with --faces, each area is X times as large as its face, from 1 "
                             "to 3 (default: as in AI > Face detection, at first 1.2)")
         p.add_argument("--least-score", type=float, metavar="S",
                        help="with --faces, keep the faces the model scores at least S, "
                             "between 0 and 1 (default: as in AI > Face detection, at first "
-                            "0.75 for yunet, 0.5 for yolo)")
+                            "0.75 for yunet-n, 0.6 for yunet, 0.5 for yolo)")
         when = p.add_mutually_exclusive_group()
         when.add_argument("--every", type=float, metavar="S",
                           help="ask about one frame every S seconds "

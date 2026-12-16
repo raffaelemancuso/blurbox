@@ -799,13 +799,15 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
         ai.invoke(item)
         return next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
     w = window()
-    assert w.detector.get() == "YuNet" and "recommended" in w.choice_texts["YuNet"]
+    assert w.detector.get() == "YuNet-n" and "recommended" in w.choice_texts["YuNet-n"]
     assert list(w.choice_texts) == list(bb.FACE_MODELS)
     assert (w.scale.get(), w.score.get(), w.mode.get()) == ("1.2", "0.75", bb.MODES["blur"])
     w.detector.set("YOLOv9t-face")
     assert w.score.get() == "0.5"  # each model has its own
     w.score.set("0.4")
-    w.detector.set("YuNet")
+    w.detector.set("YuNet")  # OpenCV's
+    assert w.score.get() == "0.6"
+    w.detector.set("YuNet-n")
     assert w.score.get() == "0.75"
     w.detector.set("YOLOv9t-face")
     assert w.score.get() == "0.4"
@@ -831,7 +833,7 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     w = window()  # starts from the choices of the last search
     assert (w.detector.get(), w.mode.get(), w.scale.get(), w.score.get()) == (
         "YOLOv9t-face", bb.MODES["pixelate"], "1.5", "0.4")
-    w.detector.set("YuNet")
+    w.detector.set("YuNet-n")
     assert w.score.get() == "0.75"
     w.destroy()
 
