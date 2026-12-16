@@ -782,10 +782,13 @@ def test_detect_retries_dropped_connections_and_timeouts_as_it_does_busy_servers
     errors[:] = [TimeoutError()] * (bb.AI_RETRIES + 1)
     with pytest.raises(RuntimeError, match="Cannot reach"):
         bb.detect(img, "faces", s)
-    # Another failure (a name that does not resolve) is not tried again
-    errors[:] = [urllib.error.URLError(socket.gaierror())]
-    with pytest.raises(RuntimeError, match="Cannot reach"):
-        bb.detect(img, "faces", s)
+    # Another failure (a name that does not resolve) is not tried again,
+    # nor a refused connection: no server runs there (Ollama not started)
+    for error in (socket.gaierror(), ConnectionRefusedError()):
+        errors[:], slept[:] = [urllib.error.URLError(error)], []
+        with pytest.raises(RuntimeError, match="Cannot reach"):
+            bb.detect(img, "faces", s)
+        assert slept == []
 
 
 def test_a_local_request_waits_for_those_queued_before_it(monkeypatch):

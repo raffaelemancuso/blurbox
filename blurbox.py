@@ -1279,8 +1279,11 @@ def detect(img: Image.Image, prompt: str, s: dict) -> list["Rect"]:
                 raise RuntimeError(f"HTTP {e.code} from {url}: {msg}") from None
         except OSError as e:  # no connection, refused, timed out
             reason = getattr(e, "reason", e)
-            if isinstance(reason, (ConnectionError, TimeoutError)) and retries < AI_RETRIES:
-                time.sleep(2 ** retries)  # a dropped connection: try again, as for a 5xx
+            # A dropped connection: try again, as for a 5xx; a refused one
+            # means no server runs there, and waiting would only delay saying so
+            if (isinstance(reason, (ConnectionError, TimeoutError)) and retries < AI_RETRIES
+                    and not isinstance(reason, ConnectionRefusedError)):
+                time.sleep(2 ** retries)
                 retries += 1
             else:
                 raise RuntimeError(f"Cannot reach {url}: {reason}") from None
