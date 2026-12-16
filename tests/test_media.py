@@ -26,41 +26,44 @@ def need(media, key):
     return media[key]
 
 
+def streams_by_type(path):
+    data = ffprobe_json(path)
+    by = {}
+    for s in data["streams"]:
+        by.setdefault(s["codec_type"], []).append(s)
+    return by, len(data.get("chapters", []))
+
+
 # Probe ----------------------------------------------------------------------
 
-def test_probe_basic(media):
+def test_probe_reads_size_codecs_and_streams(media, tmp_path):
     info = bb.probe(media["mp4"])
     assert (info.width, info.height, info.rotation) == (320, 240, 0)
     assert info.fps == pytest.approx(FPS)
     assert info.duration == pytest.approx(3, abs=0.1)
     assert (info.codec, info.pix_fmt, info.audio, info.subtitles) == ("h264", "yuv420p", ["aac"], [])
     assert not info.full_range
-
-
-def test_probe_rotated_swaps_dimensions(media):
-    info = bb.probe(media["rot"])
-    assert info.rotation in (90, 270)
-    assert (info.width, info.height) == (240, 320)
-
-
-def test_probe_streams(media):
     info = bb.probe(media["mkv"])
     assert info.audio == ["aac", "flac"] and info.subtitles == ["subrip"]
-
-
-def test_probe_hdr(media):
-    info = bb.probe(need(media, "hdr"))
-    assert (info.codec, info.pix_fmt) == ("hevc", "yuv420p10le")
-    assert info.color == {"-color_primaries": "bt2020", "-color_trc": "smpte2084",
-                          "-colorspace": "bt2020nc", "-color_range": "tv"}
-    assert info.audio == ["pcm_s16le"]
-
-
-def test_probe_rejects_non_video(tmp_path):
     bad = tmp_path / "not_a_video.mp4"
     bad.write_bytes(b"hello")
     with pytest.raises(RuntimeError):
         bb.probe(bad)
+
+
+def test_a_rotated_video_is_probed_read_and_rendered_upright(media, tmp_path):
+    info = bb.probe(media["rot"])
+    assert info.rotation in (90, 270)
+    assert (info.width, info.height) == (240, 320)  # swapped
+    reader = bb.FrameReader(media["rot"], info)
+    img, _ = reader.get(0)
+    reader.close()
+    assert img.size == (info.width, info.height) == (240, 320)  # turned as ffmpeg turns it
+    out = tmp_path / "out.mp4"
+    render(media["rot"], out, [Area(10, 10, 50, 50)])
+    v = streams_by_type(out)[0]["video"][0]
+    assert (v["width"], v["height"]) == (240, 320)
+    assert not any("rotation" in s for s in v.get("side_data_list", []))
 
 
 # Frame reader ---------------------------------------------------------------
@@ -70,32 +73,25 @@ def test_probe_rejects_non_video(tmp_path):
 SEEKS = [0, 1.0, 1 + 1 / FPS, 1 + 2 / FPS, 1 + 1 / FPS, 0.5, 2.9, 0.2, 2.0, 1.97, 99]
 
 
-@pytest.mark.parametrize("key", ["mp4", "ts", "rot"])
-def test_frame_reader_matches_sequential_decode(media, key):
-    path = media[key]
-    info = bb.probe(path)
-    reader = bb.FrameReader(path, info)
-    ref = sequential_frames(path)
-    try:
-        for t in SEEKS:
-            img, ft = reader.get(t)
-            # the reference frame: the first at or after t, else the last one
-            rt, rimg = next(((rt, ri) for rt, ri in ref if rt >= t - 0.25 / FPS), ref[-1])
-            if info.rotation:
-                rimg = rimg.transpose(reader.transpose)
-            assert ft == pytest.approx(rt, abs=1e-6), f"seek to {t}"
-            assert ImageChops.difference(img.convert("RGB"), rimg.convert("RGB")).getbbox() is None, \
-                f"seek to {t}: different picture"
-    finally:
-        reader.close()
-
-
-def test_frame_reader_rotates_like_ffmpeg(media):
-    info = bb.probe(media["rot"])
-    reader = bb.FrameReader(media["rot"], info)
-    img, _ = reader.get(0)
-    reader.close()
-    assert img.size == (info.width, info.height) == (240, 320)
+def test_frame_reader_matches_sequential_decode(media):
+    for key in ("mp4", "ts", "rot"):
+        path = media[key]
+        info = bb.probe(path)
+        reader = bb.FrameReader(path, info)
+        ref = sequential_frames(path)
+        try:
+            for t in SEEKS:
+                img, ft = reader.get(t)
+                # the reference frame: the first at or after t, else the last one
+                rt, rimg = next(((rt, ri) for rt, ri in ref if rt >= t - 0.25 / FPS), ref[-1])
+                if info.rotation:
+                    rimg = rimg.transpose(reader.transpose)
+                assert ft == pytest.approx(rt, abs=1e-6), f"{key}: seek to {t}"
+                assert ImageChops.difference(img.convert("RGB"),
+                                             rimg.convert("RGB")).getbbox() is None, \
+                    f"{key}: seek to {t}: different picture"
+        finally:
+            reader.close()
 
 
 # Render: pixels -------------------------------------------------------------
@@ -112,63 +108,74 @@ TIMES = [0.2, 0.5 - 1 / FPS, 0.5, 1.0, 1.5, 1.5 + 1 / FPS, 1.6, 1.6 + 1 / FPS, 2
          2.0 + 1 / FPS, 2.5]
 
 
-@pytest.mark.parametrize("key", ["mp4", "ts"])
-def test_render_matches_live_preview(media, tmp_path, key):
+def test_render_matches_live_preview(media, tmp_path):
     """What "Show effect" draws is what the render produces, frame by frame,
     including the first and last frame of each range and overlapping areas.
     The .ts source checks the start-time offset between preview and filter."""
-    src = media[key]
-    out = tmp_path / "out.mp4"
-    render(src, out, AREAS, crf=0)  # lossless, so only colour conversion differs
-    info = bb.probe(src)
-    src_reader, out_reader = bb.FrameReader(src, info), bb.FrameReader(out, bb.probe(out))
-    pad = 0.5 / info.fps
-    # Compared area by area, not over the whole frame, where untouched pixels
-    # would dilute a mistake. Measured: a correct preview differs by at most
-    # ~3.5/255 inside an area (colour rounding), an area wrongly on or off by
-    # at least ~18/255
-    try:
-        for t in TIMES:
-            raw, ft = src_reader.get(t)
-            items = [(a, a.clipped(info.width, info.height)) for a in AREAS if a.active(ft, pad)]
-            preview = bb.apply_effects(raw, items)
-            rendered, _ = out_reader.get(t)
-            for i, a in enumerate(AREAS):
-                x, y, w, h = a.clipped(info.width, info.height)
-                box = (x, y, x + w, y + h)
-                assert mean_diff(preview.crop(box), rendered.crop(box)) < 8, \
-                    f"t={ft:.4f}, area {i + 1}"
-    finally:
-        src_reader.close()
-        out_reader.close()
+    for key in ("mp4", "ts"):
+        src = media[key]
+        out = tmp_path / f"{key}.mp4"
+        render(src, out, AREAS, crf=0)  # lossless, so only colour conversion differs
+        info = bb.probe(src)
+        src_reader, out_reader = bb.FrameReader(src, info), bb.FrameReader(out, bb.probe(out))
+        pad = 0.5 / info.fps
+        # Compared area by area, not over the whole frame, where untouched pixels
+        # would dilute a mistake. Measured: a correct preview differs by at most
+        # ~3.5/255 inside an area (colour rounding), an area wrongly on or off by
+        # at least ~18/255
+        try:
+            for t in TIMES:
+                raw, ft = src_reader.get(t)
+                items = [(a, a.clipped(info.width, info.height)) for a in AREAS
+                         if a.active(ft, pad)]
+                preview = bb.apply_effects(raw, items)
+                rendered, _ = out_reader.get(t)
+                for i, a in enumerate(AREAS):
+                    x, y, w, h = a.clipped(info.width, info.height)
+                    box = (x, y, x + w, y + h)
+                    assert mean_diff(preview.crop(box), rendered.crop(box)) < 8, \
+                        f"{key}: t={ft:.4f}, area {i + 1}"
+        finally:
+            src_reader.close()
+            out_reader.close()
 
 
-@pytest.mark.parametrize("key", ["mp4", "ts"])
-def test_render_moves_a_moving_area_as_the_preview_does(media, tmp_path, key):
-    src = media[key]
-    out = tmp_path / "out.mp4"
+def test_render_moves_a_moving_area_as_the_preview_does(media, tmp_path):
     face = Area(mode="black", ranges=[(0.3, 2.5)],
                 keys=[(0.5, 20, 20, 40, 40), (2.0, 200, 150, 80, 60)])
-    render(src, out, [face], crf=0)
-    info = bb.probe(src)
-    src_reader, out_reader = bb.FrameReader(src, info), bb.FrameReader(out, bb.probe(out))
-    try:
-        for t in [0.2, 0.5, 1.0, 1.25 + 1 / FPS, 2.0, 2.4]:
-            raw, ft = src_reader.get(t)
-            on = face.active(ft, 0.5 / info.fps)
-            preview = bb.apply_effects(raw, [(face, face.clipped(info.width, info.height, ft))]
-                                       if on else [])
-            rendered, _ = out_reader.get(t)
-            # Where the box is now, and where it was at the start
-            for x, y, w, h in [face.rect_at(ft), face.rect_at(0.5)]:
-                box = (x, y, x + w, y + h)
-                assert mean_diff(preview.crop(box), rendered.crop(box)) < 8, f"t={ft:.4f}"
-    finally:
-        src_reader.close()
-        out_reader.close()
+    for key in ("mp4", "ts"):
+        src = media[key]
+        out = tmp_path / f"{key}.mp4"
+        render(src, out, [face], crf=0)
+        info = bb.probe(src)
+        src_reader, out_reader = bb.FrameReader(src, info), bb.FrameReader(out, bb.probe(out))
+        try:
+            for t in [0.2, 0.5, 1.0, 1.25 + 1 / FPS, 2.0, 2.4]:
+                raw, ft = src_reader.get(t)
+                on = face.active(ft, 0.5 / info.fps)
+                preview = bb.apply_effects(raw, [(face, face.clipped(info.width, info.height, ft))]
+                                           if on else [])
+                rendered, _ = out_reader.get(t)
+                # Where the box is now, and where it was at the start
+                for x, y, w, h in [face.rect_at(ft), face.rect_at(0.5)]:
+                    box = (x, y, x + w, y + h)
+                    assert mean_diff(preview.crop(box), rendered.crop(box)) < 8, \
+                        f"{key}: t={ft:.4f}"
+        finally:
+            src_reader.close()
+            out_reader.close()
 
 
-def test_black_box_is_black_and_stays_10_bit(media, tmp_path):
+def raw_frame(src, filtergraph=None) -> bytes:
+    """The first frame as raw yuv420p10le bytes, optionally after a graph."""
+    cmd = ["ffmpeg", "-v", "error", "-i", str(src)]
+    if filtergraph:
+        cmd += ["-filter_complex", filtergraph, "-map", "[v]"]
+    cmd += ["-frames:v", "1", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-"]
+    return subprocess.run(cmd, capture_output=True, check=True).stdout
+
+
+def test_10_bit_video_keeps_its_bit_depth_in_the_areas_and_around_them(media, tmp_path):
     src = need(media, "hdr")
     out = tmp_path / "out.mp4"
     render(src, out, [Area(40, 40, 64, 32, "black")])
@@ -181,21 +188,8 @@ def test_black_box_is_black_and_stays_10_bit(media, tmp_path):
     # 10-bit limited-range black is 64 (8-bit black would be 16); HEVC
     # compression may nudge a few values by one or two
     assert all(64 <= y <= 66 for y in lumas[45:95]) and 64 in lumas[45:95]
-
-
-def raw_frame(src, filtergraph=None) -> bytes:
-    """The first frame as raw yuv420p10le bytes, optionally after a graph."""
-    cmd = ["ffmpeg", "-v", "error", "-i", str(src)]
-    if filtergraph:
-        cmd += ["-filter_complex", filtergraph, "-map", "[v]"]
-    cmd += ["-frames:v", "1", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-"]
-    return subprocess.run(cmd, capture_output=True, check=True).stdout
-
-
-def test_filters_leave_other_pixels_untouched_at_full_bit_depth(media):
-    """Outside the areas the graph must pass 10-bit pixels through exactly:
-    any hidden trip through 8 bits (as overlay makes by default) changes them."""
-    src = need(media, "hdr")
+    # Outside the areas the graph must pass 10-bit pixels through exactly:
+    # any hidden trip through 8 bits (as overlay makes by default) changes them
     info = bb.probe(src)
     areas = [Area(40, 120, 64, 32, m, 8) for m in ("black", "blur", "pixelate")]
     for i, a in enumerate(areas):
@@ -209,16 +203,13 @@ def test_filters_leave_other_pixels_untouched_at_full_bit_depth(media):
 
 # Render: streams ------------------------------------------------------------
 
-def streams_by_type(path):
-    data = ffprobe_json(path)
-    by = {}
-    for s in data["streams"]:
-        by.setdefault(s["codec_type"], []).append(s)
-    return by, len(data.get("chapters", []))
-
-
-def test_render_hdr_keeps_codec_depth_and_colour(media, tmp_path):
+def test_hdr_is_probed_and_rendered_with_its_codec_depth_and_colour(media, tmp_path):
     src = need(media, "hdr")
+    info = bb.probe(src)
+    assert (info.codec, info.pix_fmt) == ("hevc", "yuv420p10le")
+    assert info.color == {"-color_primaries": "bt2020", "-color_trc": "smpte2084",
+                          "-colorspace": "bt2020nc", "-color_range": "tv"}
+    assert info.audio == ["pcm_s16le"]
     out = tmp_path / "out.mp4"
     notes = render(src, out, [Area(10, 10, 100, 60, "blur", 8), Area(150, 50, 80, 80, "pixelate", 8)])
     by, _ = streams_by_type(out)
@@ -230,7 +221,7 @@ def test_render_hdr_keeps_codec_depth_and_colour(media, tmp_path):
     assert notes == ["Audio track 1 (pcm_s16le) converted to ALAC (lossless)."]
 
 
-def test_render_mkv_to_mp4_keeps_tracks_and_chapters(media, tmp_path):
+def test_render_mkv_keeps_tracks_and_chapters_in_mp4_and_mkv(media, tmp_path):
     out = tmp_path / "out.mp4"
     assert render(media["mkv"], out, [Area(10, 10, 50, 50)]) == []
     by, chapters = streams_by_type(out)
@@ -238,10 +229,7 @@ def test_render_mkv_to_mp4_keeps_tracks_and_chapters(media, tmp_path):
     assert by["audio"][1]["tags"]["language"] == "ita"
     assert [s["codec_name"] for s in by["subtitle"]] == ["mov_text"]
     assert chapters == 2
-
-
-def test_render_mkv_to_mkv_copies_everything(media, tmp_path):
-    out = tmp_path / "out.mkv"
+    out = tmp_path / "out.mkv"  # copies everything
     render(media["mkv"], out, [Area(10, 10, 50, 50)])
     by, chapters = streams_by_type(out)
     assert [a["codec_name"] for a in by["audio"]] == ["aac", "flac"]
@@ -261,15 +249,8 @@ def test_render_webm_converts_what_it_must(media, tmp_path):
     assert len(notes) == 3  # video re-encode + two audio conversions
 
 
-def test_render_rotated_video_comes_out_upright(media, tmp_path):
-    out = tmp_path / "out.mp4"
-    render(media["rot"], out, [Area(10, 10, 50, 50)])
-    v = streams_by_type(out)[0]["video"][0]
-    assert (v["width"], v["height"]) == (240, 320)
-    assert not any("rotation" in s for s in v.get("side_data_list", []))
-
-
-def test_render_with_hundreds_of_areas_is_fast(media, tmp_path):
+def test_render_with_hundreds_of_areas_is_fast_and_takes_a_graph_longer_than_a_command_line(
+        media, tmp_path):
     """One effect pass per effect, not one chain per area: with a chain per
     area, 300 areas took minutes on this 3 s clip."""
     src, out = media["mp4"], tmp_path / "out.mp4"
@@ -281,14 +262,10 @@ def test_render_with_hundreds_of_areas_is_fast(media, tmp_path):
     rc, msg = bb.run_ffmpeg(cmd, info.duration, lambda pct: None)
     assert rc == 0, msg
     assert time.monotonic() - start < 20
-
-
-def test_render_with_a_graph_longer_than_one_command_line(media, tmp_path):
-    """A few hundred areas make a filtergraph longer than Windows takes on a
-    command line (32767 characters): ffmpeg then reads it from a file. The
-    graph is lengthened with null filters, which cost nothing to run."""
-    src, out = media["mp4"], tmp_path / "out.mp4"
-    info = bb.probe(src)
+    # A few hundred areas make a filtergraph longer than Windows takes on a
+    # command line (32767 characters): ffmpeg then reads it from a file. The
+    # graph is lengthened with null filters, which cost nothing to run
+    out = tmp_path / "long_graph.mp4"
     cmd, _ = bb.render_command(src, info, [Area(10, 10, 40, 40, "blur", 3)], out, 18)
     i = cmd.index("-filter_complex")
     assert cmd[i + 1].count("[v]") == 1

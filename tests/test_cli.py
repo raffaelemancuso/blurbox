@@ -42,56 +42,55 @@ def run(*args) -> int:
         return e.code
 
 
-def test_find_writes_a_project_the_gui_reads(video, asked):
+def test_find_writes_a_project_the_gui_reads(video, asked, tmp_path):
     assert run("find", video) == 0
     _, areas, candidates = bb.read_project(video.parent / "clip.blurbox")
     assert len(areas) == 1 and areas[0].mode == "blur"
     assert areas[0].ranges == [pytest.approx((0.0, 2.75))]
     assert candidates[0].resolve() == video.resolve()
     assert [p for p, s in asked] == [bb.AI_PRESETS["Faces"]] * 6  # one frame every 0.5 s
-
-
-def test_find_at_one_time_gives_always_on_areas(video, asked, tmp_path):
+    # At one time: areas always on
     out = tmp_path / "mine.json"
     assert run("find", video, "--at", "1.5", "--prompt", "cats", "--effect", "pixelate",
                "-o", out) == 0
     _, areas, _ = bb.read_project(out)
     assert areas[0].ranges == [] and areas[0].mode == "pixelate"
-    assert [p for p, s in asked] == ["cats"]
+    assert [p for p, s in asked[6:]] == ["cats"]
 
 
-def test_find_with_nothing_found_exits_3_and_writes_nothing(video, monkeypatch, capsys):
-    monkeypatch.setattr(bb, "detect", lambda *a: [])
-    assert run("find", video) == 3
-    assert not (video.parent / "clip.blurbox").exists()
-    assert "nothing" in capsys.readouterr().err.lower()
-
-
-def test_find_refuses_to_overwrite_without_force(video, asked):
+def test_find_writes_nothing_over_a_file_or_when_nothing_is_found(video, asked, monkeypatch,
+                                                                  capsys):
     out = video.parent / "clip.blurbox"
     out.write_text("mine", encoding="utf-8")
     assert run("find", video) == 1 and out.read_text(encoding="utf-8") == "mine"
     assert asked == []  # refused before asking the model
     assert run("find", video, "--force") == 0 and '"blurbox"' in out.read_text(encoding="utf-8")
+    out.unlink()
+    capsys.readouterr()  # only what the next run says
+    monkeypatch.setattr(bb, "detect", lambda *a: [])
+    assert run("find", video) == 3
+    assert not out.exists()
+    assert "nothing" in capsys.readouterr().err.lower()
 
 
-@pytest.mark.parametrize("args", [
-    ["--every", "0"], ["--every", "-1"], ["--at", "99"], ["--at", "x"],
-    ["--look-for", "cats"], ["--every", "1", "--at", "1"], ["--provider", "openai"],
-    ["--provider", "other"], ["-o", "no_such_folder/p.json"]])
-def test_bad_find_arguments_exit_2(video, asked, args, monkeypatch):
+def test_bad_arguments_exit_2_before_asking(video, asked, monkeypatch):
     monkeypatch.chdir(video.parent)  # where a relative -o would land
-    assert run("find", video, *args) == 2
+    for args in [["--every", "0"], ["--every", "-1"], ["--at", "99"], ["--at", "x"],
+                 ["--look-for", "cats"], ["--every", "1", "--at", "1"], ["--provider", "openai"],
+                 ["--provider", "other"], ["-o", "no_such_folder/p.json"]]:
+        assert run("find", video, *args) == 2, args
+    assert run("render", video) == 2  # a video to render needs something to look for
+    for args in [["--quality", "-1"], ["--quality", "64"], ["-o", "out"], ["-o", "out.avi"],
+                 ["-o", "no_such_folder/out.mp4"]]:
+        assert run("render", video, "--look-for", "faces", *args) == 2, args
     assert asked == []
 
 
-def test_a_video_to_render_needs_something_to_look_for(video):
-    assert run("render", video) == 2
-
-
-def test_cli_provider_switch_takes_its_own_url_and_key(video, asked):
-    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "url": "https://api.openai.com/v1",
-                         "model": "gpt-x", "key": "sk-o"})
+def test_cli_provider_switch_takes_its_own_url_model_and_key(video, asked):
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "Other (OpenAI-compatible)",
+                         "url": "http://127.0.0.1:3456/v1", "model": "haiku"})
+    bb.save_ai_settings({**bb.load_ai_settings(), "provider": "OpenAI",
+                         "url": "https://api.openai.com/v1", "model": "gpt-x", "key": "sk-o"})
     assert run("find", video, "--provider", "mistral", "--model", "pixtral") == 0
     s = asked[-1][1]
     assert (s["url"], s["model"], s["key"]) == ("https://api.mistral.ai/v1", "pixtral", "")
@@ -100,14 +99,8 @@ def test_cli_provider_switch_takes_its_own_url_and_key(video, asked):
     assert (s["provider"], s["model"], s["key"]) == ("OpenAI", "gpt-x", "sk-o")
     assert run("find", video, "--force", "--provider", "ollama") == 0
     assert asked[-1][1]["model"] == bb.AI_DEFAULTS["model"]
-
-
-def test_cli_provider_switch_takes_the_url_and_model_last_used_with_it(video, asked):
-    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "Other (OpenAI-compatible)",
-                         "url": "http://127.0.0.1:3456/v1", "model": "haiku"})
-    bb.save_ai_settings({**bb.load_ai_settings(), "provider": "OpenAI",
-                         "url": "https://api.openai.com/v1", "model": "gpt-x"})
-    assert run("find", video, "--provider", "other") == 0
+    # The URL and model last used with it
+    assert run("find", video, "--force", "--provider", "other") == 0
     s = asked[-1][1]
     assert (s["url"], s["model"]) == ("http://127.0.0.1:3456/v1", "haiku")
 
@@ -135,16 +128,7 @@ def test_a_new_url_gets_no_saved_key(video, asked, capsys):
     assert asked[-1][1]["key"] == "sk-o"  # the URL it was saved with
 
 
-@pytest.mark.parametrize("args", [
-    ["--quality", "-1"], ["--quality", "64"], ["-o", "out"], ["-o", "out.avi"],
-    ["-o", "no_such_folder/out.mp4"]])
-def test_bad_render_arguments_exit_2_before_asking(video, asked, args, monkeypatch):
-    monkeypatch.chdir(video.parent)  # where a relative -o would land
-    assert run("render", video, "--look-for", "faces", *args) == 2
-    assert asked == []
-
-
-def test_a_failed_render_keeps_the_earlier_output(video, monkeypatch):
+def test_a_failed_or_interrupted_render_keeps_the_earlier_output(video, monkeypatch):
     out = video.parent / "out.mp4"
     out.write_bytes(b"earlier")
 
@@ -154,6 +138,14 @@ def test_a_failed_render_keeps_the_earlier_output(video, monkeypatch):
     monkeypatch.setattr(bb, "run_ffmpeg", fails)
     assert run("render", video, "--look-for", "faces", "-o", out, "--force") == 1
     assert out.read_bytes() == b"earlier" and list(video.parent.glob("out*")) == [out]
+    out.unlink()
+
+    def interrupted(cmd, *a, **k):  # Ctrl+C
+        Path(cmd[-1]).write_bytes(b"half")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(bb, "run_ffmpeg", interrupted)
+    assert run("render", video, "--look-for", "faces", "-o", out) == 130
+    assert list(video.parent.glob("out*")) == []
 
 
 def test_render_a_project(video, monkeypatch, capsys):
@@ -166,6 +158,13 @@ def test_render_a_project(video, monkeypatch, capsys):
     assert cmds[0][cmds[0].index("-crf") + 1] == "30"
     err = capsys.readouterr().err
     assert "Rendering: 100%" in err and str(out) in err
+    # An older .json project is read as a project, not as a video to scan
+    old = (video.parent / "clip.blurbox").rename(video.parent / "clip_blurbox.json")
+    assert run("render", old, "--force") == 0
+    assert "Rendering: 100%" in capsys.readouterr().err
+    video.rename(video.parent / "moved.mp4")
+    assert run("render", old, "--force") == 1
+    assert "clip.mp4" in capsys.readouterr().err  # the video it misses
 
 
 def test_render_on_the_gpu(video, monkeypatch):
@@ -177,52 +176,23 @@ def test_render_on_the_gpu(video, monkeypatch):
     assert cmds[0][cmds[0].index("-c:v") + 1] == "h264_nvenc"
 
 
-def test_render_a_video_in_one_go(video, asked):
+def test_render_a_video_in_one_go_but_never_over_its_input_or_an_output(video, asked):
+    assert run("render", video, "--look-for", "faces", "-o", video, "--force") == 1
+    out = video.parent / "out.mp4"
+    out.write_bytes(b"mine")
+    assert run("render", video, "--look-for", "faces", "-o", out) == 1
+    assert out.read_bytes() == b"mine" and asked == []
     out = video.parent / "out.mkv"
     assert run("render", video, "--look-for", "number-plates", "-o", out) == 0
     assert out.stat().st_size > 0 and not (video.parent / "clip.blurbox").exists()
     assert asked[0][0] == bb.AI_PRESETS["Number plates"]
 
 
-def test_render_refuses_its_input_and_an_existing_output(video, asked):
-    assert run("render", video, "--look-for", "faces", "-o", video, "--force") == 1
-    out = video.parent / "out.mp4"
-    out.write_bytes(b"mine")
-    assert run("render", video, "--look-for", "faces", "-o", out) == 1
-    assert out.read_bytes() == b"mine" and asked == []
-
-
-def test_render_an_older_json_project(video):
-    assert run("find", video) == 0
-    old = (video.parent / "clip.blurbox").rename(video.parent / "clip_blurbox.json")
-    assert run("render", old) == 0  # read as a project, not as a video to scan
-
-
-def test_render_reports_a_missing_video(video, capsys):
-    assert run("find", video) == 0
-    video.rename(video.parent / "moved.mp4")
-    assert run("render", video.parent / "clip.blurbox") == 1
-    assert "clip.mp4" in capsys.readouterr().err
-
-
-def test_ctrl_c_during_a_render_leaves_no_output(video, monkeypatch):
-    out = video.parent / "out.mp4"
-
-    def interrupted(cmd, *a, **k):
-        Path(cmd[-1]).write_bytes(b"half")
-        raise KeyboardInterrupt
-    monkeypatch.setattr(bb, "run_ffmpeg", interrupted)
-    assert run("render", video, "--look-for", "faces", "-o", out) == 130
-    assert list(video.parent.glob("out*")) == []
-
-
-def test_render_refuses_an_old_ffmpeg_before_asking(video, asked, monkeypatch, capsys):
-    monkeypatch.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")
-    assert run("render", video, "--look-for", "faces") == 1
-    assert "ffmpeg 9" in capsys.readouterr().err and asked == []
-
-
-def test_without_ffmpeg_the_cli_says_so(video, monkeypatch, capsys):
+def test_the_cli_refuses_a_missing_or_old_ffmpeg_before_asking(video, asked, monkeypatch, capsys):
+    with monkeypatch.context() as m:
+        m.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")
+        assert run("render", video, "--look-for", "faces") == 1
+        assert "ffmpeg 9" in capsys.readouterr().err and asked == []
     monkeypatch.setattr(bb, "FFMPEG", None)
     assert run("find", video) == 1
     assert "ffmpeg" in capsys.readouterr().err

@@ -225,7 +225,7 @@ def test_resize_and_cursor(app):
     assert len(app.areas) == 1  # resizing never creates an area
 
 
-def test_widgets_edit_the_selected_area(app):
+def test_widgets_add_edit_and_delete_areas_in_a_list_that_scrolls(app):
     app.new_area()
     app.set_rect(10, 20, 30, 40)
     app.mode.set("pixelate")
@@ -238,15 +238,18 @@ def test_widgets_edit_the_selected_area(app):
     assert len(app.areas) == 2 and (rect(app)[:2], app.areas[1].mode) == ((30, 40), "pixelate")
     app.delete_area()
     assert len(app.areas) == 1 and app.cur == 0
-
-
-def test_new_area_does_not_pile_up_undrawn_areas(app):
     app.new_area()
-    app.new_area()  # area 1 still empty: stays selected, nothing added
-    assert len(app.areas) == 1 and "not drawn yet" in app.status.get()
+    app.new_area()  # area 2 still empty: stays selected, nothing added
+    assert len(app.areas) == 2 and "not drawn yet" in app.status.get()
     app.full.set(True)  # a whole-frame area needs no drawing
     app.new_area()
-    assert len(app.areas) == 2 and app.cur == 1
+    assert len(app.areas) == 3 and app.cur == 2
+    app.areas = [bb.Area(0, 0, 10, 10, "blur", 3) for _ in range(30)]
+    app._refresh_areas()
+    pump(app)
+    bars = [w for w in app.area_list.master.winfo_children()
+            if w.winfo_class() == "TScrollbar"]
+    assert len(bars) == 1 and bars[0].get()[1] < 1  # tied to the list, part of it shown
 
 
 def test_whole_frame(app, dialogs):
@@ -316,15 +319,7 @@ def test_range_edit_update_and_cancel(ranged):
     assert ranged.areas[0].ranges == [(1.0, 2.2), (2.5, 2.8)] and ranged.editing is None
 
 
-def test_timeline_only_seeks_outside_edit_mode(ranged):
-    tl = ranged.timeline
-    for t in (1.0, 1.5):  # an edge and a middle: normal cursor
-        assert hover(tl, int(round(tl.x_of(t))), BAND_Y) == ""
-    tl_drag(ranged, 1.5, 1.2)
-    assert ranged.areas[0].ranges == SAVED and ranged.pos.get() == pytest.approx(1.2, abs=TOL)
-
-
-def test_double_click_on_timeline_edits_the_range(ranged):
+def test_double_click_on_timeline_edits_the_range_and_a_drag_outside_edit_mode_seeks(ranged):
     tl = ranged.timeline
     for t, index in [(1.5, 0), (2.65, 1), (0.4, None)]:
         ranged.cancel_edit()
@@ -335,9 +330,22 @@ def test_double_click_on_timeline_edits_the_range(ranged):
         pump(ranged)
         assert ranged.editing == index, t
     assert ranged.areas[0].ranges == SAVED
+    for t in (1.0, 1.5):  # an edge and a middle: normal cursor
+        assert hover(tl, int(round(tl.x_of(t))), BAND_Y) == ""
+    tl_drag(ranged, 1.5, 1.2)
+    assert ranged.areas[0].ranges == SAVED and ranged.pos.get() == pytest.approx(1.2, abs=TOL)
 
 
-def test_drag_in_edit_mode_changes_start_end(ranged):
+def test_drag_in_edit_mode_changes_start_end_within_the_video(ranged):
+    ranged.edit_range(0)
+    pump(ranged)
+    tl_drag(ranged, 1.5, -5)  # moved far left: stops at 0
+    assert fields(ranged) == pytest.approx((0.0, 1.0), abs=1e-3)
+    tl_drag(ranged, 1.0, -5)  # end edge past the start: one frame long
+    s, e = fields(ranged)
+    assert e - s == pytest.approx(1 / FPS, abs=1e-3)
+    ranged.cancel_edit()  # discards the drags
+    assert ranged.areas[0].ranges == SAVED
     ranged.edit_range(0)
     pump(ranged)
     tl = ranged.timeline
@@ -357,21 +365,9 @@ def test_drag_in_edit_mode_changes_start_end(ranged):
     assert ranged.areas[0].ranges[0] == (s2, e2)
 
 
-def test_drag_is_clamped_and_cancel_discards_it(ranged):
-    ranged.edit_range(0)
-    pump(ranged)
-    tl_drag(ranged, 1.5, -5)  # moved far left: stops at 0
-    assert fields(ranged) == pytest.approx((0.0, 1.0), abs=1e-3)
-    tl_drag(ranged, 1.0, -5)  # end edge past the start: one frame long
-    s, e = fields(ranged)
-    assert e - s == pytest.approx(1 / FPS, abs=1e-3)
-    ranged.cancel_edit()
-    assert ranged.areas[0].ranges == SAVED
-
-
 # Look -----------------------------------------------------------------------
 
-def test_theme_switch_and_render_status(app):
+def test_theme_switch_and_the_progress_of_a_job(app):
     for dark in (not app.dark.get(), app.dark.get()):
         app.dark.set(dark)  # the menu's "Dark theme" and the toolbar button
         pump(app)
@@ -379,8 +375,21 @@ def test_theme_switch_and_render_status(app):
         # the hand-drawn canvases follow; the video's surround stays dark
         assert app.timeline.cget("background") == app.style.colors.bg
         assert app.canvas.cget("background") == bb.VIDEO_BG
-    assert not app.progress.winfo_ismapped()  # progress and Cancel: only while rendering
+    assert not app.progress.winfo_ismapped()  # progress and Cancel: only while a job runs
+    app.status.set("Asking m about 239 frames…")
     app._set_busy(True)
+    app._show_progress(10)
+    assert app.status.get() == "Asking m about 239 frames…"  # too early to tell
+    app.job_t0 -= 10  # 10 s spent for a quarter
+    app._show_progress(25)
+    assert app.status.get() == "Asking m about 239 frames… 25%, about 30 s left"
+    assert app.progress["value"] == 25
+    app.scan_cancel = bb.threading.Event()
+    app.scan_cancel.set()
+    app.status.set("Cancelling…")
+    app._show_progress(50)
+    assert app.status.get() == "Cancelling…"
+    app.scan_cancel = None
     pump(app)
     assert app.progress.winfo_ismapped() and app.cancel_btn.winfo_ismapped()
     app._set_busy(False)
@@ -412,7 +421,13 @@ def test_ffmpeg_window(app):
 
 # Projects -------------------------------------------------------------------
 
-def test_project_roundtrip(app, dialogs, tmp_path, media):
+def test_project_roundtrip(app, dialogs, tmp_path, media, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(bb.filedialog, "asksaveasfilename",
+                        lambda **k: seen.update(k) or dialogs["save_as"])
+    app.save_project(ask=True)  # cancelled
+    assert seen["initialfile"] == f"{app.video.stem}.blurbox"
+    assert seen["defaultextension"] == ".blurbox"
     app.new_area()
     app.set_rect(10, 20, 100, 50)
     app.mode.set("blur")
@@ -436,6 +451,10 @@ def test_project_roundtrip(app, dialogs, tmp_path, media):
     wait_frame(app)
     assert [a.to_json() for a in app.areas] == data["areas"]
     assert app.crf.get() == "22" and app.pos.get() == pytest.approx(1.0) and not app._dirty()
+    bad = tmp_path / "old.json"  # a file without areas
+    bad.write_text(json.dumps({"app": "blurbox", "area": {"x": 1}}), encoding="utf-8")
+    app.open_project(str(bad))
+    assert dialogs["errors"] == ["Not a blurbox project file."]
 
 
 def test_project_finds_the_video_next_to_it(app, dialogs, tmp_path, media):
@@ -456,53 +475,55 @@ def test_project_finds_the_video_next_to_it(app, dialogs, tmp_path, media):
     assert app.video == moved / "clip.mp4" and not dialogs["errors"]
 
 
-def test_project_file_without_areas_is_rejected(app, dialogs, tmp_path):
-    bad = tmp_path / "old.json"
-    bad.write_text(json.dumps({"app": "blurbox", "area": {"x": 1}}), encoding="utf-8")
-    app.open_project(str(bad))
-    assert dialogs["errors"] == ["Not a blurbox project file."]
-
-
-def test_unsaved_changes_prompt(app, dialogs, tmp_path):
+def test_unsaved_changes_are_asked_about_before_they_are_lost(app, dialogs, tmp_path, media):
     app.new_area()
     app.set_rect(1, 2, 30, 40)
     dialogs["discard"] = None  # Cancel
     assert not app._confirm_discard()
-    dialogs["discard"] = False  # Don't save
-    assert app._confirm_discard()
+    app._drop(Drop(media["mkv"]))  # dropping a video asks too
+    assert app.video == media["mp4"]
     dialogs["discard"] = True  # Save
     dialogs["save_as"] = str(tmp_path / "p.json")
     assert app._confirm_discard() and (tmp_path / "p.json").exists()
+    app.set_rect(10, 10, 20, 20)  # unsaved again
+    dialogs["discard"] = False  # Don't save
+    assert app._confirm_discard()
+    app._drop(Drop(media["mkv"]))
+    assert app.video == media["mkv"]
 
 
-def test_render_refuses_undrawn_areas(app, dialogs):
+def test_render_reports_what_stops_it(app, dialogs, monkeypatch, tmp_path):
     app.new_area()
     app.render()
     assert dialogs["errors"] == ["Area 1 has not been drawn: draw or delete it."]
-
-
-def test_render_refuses_an_old_ffmpeg(app, dialogs, monkeypatch):
-    monkeypatch.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")
-    app.new_area()
     app.full.set(True)
+    # A process that cannot start: the window must not stay "Rendering…"
+    def cannot_start(*a, **k):
+        raise OSError(206, "The filename or extension is too long")
+    monkeypatch.setattr(bb, "run_ffmpeg", cannot_start)
+    dialogs["save_as"] = str(tmp_path / "out.mp4")
     app.render()
-    assert not app.working and "ffmpeg 9" in dialogs["errors"][0]
+    end = time.time() + 5
+    while app.working and time.time() < end:
+        pump(app)
+    assert not app.working and str(app.render_btn.cget("state")) == "normal"
+    assert any("too long" in e for e in dialogs["errors"])
+    monkeypatch.setattr(bb, "ffmpeg_version", lambda: "ffmpeg version 6.1.1-3ubuntu5")
+    dialogs["save_as"] = None
+    app.render()
+    assert not app.working and "ffmpeg 9" in dialogs["errors"][-1]
 
 
-def test_save_suggests_a_blurbox_file(app, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(bb.filedialog, "asksaveasfilename", lambda **k: seen.update(k))
-    app.save_project(ask=True)
-    assert seen["initialfile"] == f"{app.video.stem}.blurbox"
-    assert seen["defaultextension"] == ".blurbox"
-
-
-def test_a_project_given_at_start_opens_as_a_project(app, dialogs, tk_root, tmp_path):
-    """What a double click on a .blurbox file does."""
+def test_a_project_dropped_or_given_at_start_opens_as_a_project(app, dialogs, tk_root,
+                                                                tmp_path, media):
     app.new_area()
     app.full.set(True)
     dialogs["save_as"] = str(tmp_path / "p.blurbox")
     assert app.save_project(ask=True)
+    app.open_video(str(media["mkv"]))
+    app._drop(Drop(tmp_path / "p.blurbox"))
+    assert app.project == tmp_path / "p.blurbox" and len(app.areas) == 1
+    # Given at start: what a double click on a .blurbox file does
     window = tk.Toplevel(tk_root)
     window.geometry("1100x850+-20000+-20000")
     other = bb.App(window, str(tmp_path / "p.blurbox"))
@@ -511,15 +532,6 @@ def test_a_project_given_at_start_opens_as_a_project(app, dialogs, tk_root, tmp_
     finally:
         other.saved = other._snapshot()
         other.close()
-
-
-def test_a_long_area_list_has_a_scrollbar(app):
-    app.areas = [bb.Area(0, 0, 10, 10, "blur", 3) for _ in range(30)]
-    app._refresh_areas()
-    pump(app)
-    bars = [w for w in app.area_list.master.winfo_children()
-            if w.winfo_class() == "TScrollbar"]
-    assert len(bars) == 1 and bars[0].get()[1] < 1  # tied to the list, part of it shown
 
 
 def test_the_gpu_switch_is_remembered_and_used(app, monkeypatch, tmp_path):
@@ -534,7 +546,6 @@ def test_the_gpu_switch_is_remembered_and_used(app, monkeypatch, tmp_path):
     assert bb.load_settings()["gpu"] is False
 
 
-
 def drawn(app) -> tuple[list[str], int, int]:
     """The labels on the frame, and how many yellow and red outlines."""
     items = app.canvas.find_withtag("rect")
@@ -543,7 +554,7 @@ def drawn(app) -> tuple[list[str], int, int]:
     return texts, rects.count("#ffd000"), rects.count("#ff3030")
 
 
-def test_numbers_off_shows_only_the_areas_on_now_without_numbers(app):
+def test_numbers_off_and_outlines_off_keep_the_selected_area_shown(app):
     for x, ranges in [(10, []), (100, [(2.5, 2.9)]), (200, [(2.5, 2.9)])]:
         app.new_area()
         app.set_rect(x, 100, 40, 40)
@@ -553,7 +564,8 @@ def test_numbers_off_shows_only_the_areas_on_now_without_numbers(app):
     assert drawn(app) == (["1", "2 off", "3 off"], 2, 1)
     assert app._area_at(110, 110) == 1
     app.numbers.set(False)
-    # The selected area stays, off or not: it is the one being edited
+    # Only the areas on now, without numbers; the selected area stays, off
+    # or not: it is the one being edited
     assert drawn(app) == ([], 1, 1)
     assert app._area_at(110, 110) is None  # hidden: a click there is a click on the frame
     assert app._area_at(210, 110) == 2
@@ -561,6 +573,19 @@ def test_numbers_off_shows_only_the_areas_on_now_without_numbers(app):
     app.numbers.set(True)
     assert drawn(app) == (["1", "2 off", "3 off"], 2, 1)
     assert bb.load_settings()["numbers"] is True
+    for a in app.areas:
+        a.ranges = []  # all on
+    app.draw_areas()
+    assert drawn(app) == (["1", "2", "3"], 2, 1)
+    key(app, "Key-l")
+    assert app.outlines.get() is False
+    # Only the effect, and the selected area's red outline and number
+    assert drawn(app) == (["3"], 0, 1)
+    assert app._area_at(110, 110) == 1  # still there to click on
+    assert bb.load_settings()["outlines"] is False
+    app.outlines.set(True)
+    assert drawn(app) == (["1", "2", "3"], 2, 1)
+    assert bb.load_settings()["outlines"] is True
 
 
 def test_a_moving_area_is_shown_and_edited_where_it_is_now(app):
@@ -617,23 +642,6 @@ def test_each_time_range_of_an_area_is_placed_on_its_own(app):
         side = side.master
     assert titles.index("Time ranges") < titles.index("Selected area")
 
-
-def test_outlines_off_leaves_only_the_effect_and_the_selected_area(app):
-    for x in [10, 100, 200]:
-        app.new_area()
-        app.set_rect(x, 100, 40, 40)
-    app.select_area(2)
-    app.draw_areas()
-    assert drawn(app) == (["1", "2", "3"], 2, 1)
-    key(app, "Key-l")
-    assert app.outlines.get() is False
-    # The selected area keeps its red outline and number: it is the one being edited
-    assert drawn(app) == (["3"], 0, 1)
-    assert app._area_at(110, 110) == 1  # still there to click on
-    assert bb.load_settings()["outlines"] is False
-    app.outlines.set(True)
-    assert drawn(app) == (["1", "2", "3"], 2, 1)
-    assert bb.load_settings()["outlines"] is True
 
 # Zoom and pan ---------------------------------------------------------------
 
@@ -711,7 +719,7 @@ def scan(app, monkeypatch, fake, step):
     assert app.scan_cancel is None, "scan never ended"
 
 
-def test_scan_adds_areas_with_ranges(app, monkeypatch):
+def test_scan_adds_areas_with_ranges_or_always_on_for_the_current_frame(app, monkeypatch):
     calls = []
 
     def fake(img, prompt, s):
@@ -723,11 +731,8 @@ def test_scan_adds_areas_with_ranges(app, monkeypatch):
     assert a.mode == "blur" and a.ranges == [(0.0, 2.5)]
     assert a.x <= 10 and a.y <= 10 and a.w >= 40 and a.h >= 40
     assert app.cur == 0 and "1 area" in app.status.get()
-
-
-def test_scan_of_the_current_frame_adds_always_on_areas(app, monkeypatch):
     scan(app, monkeypatch, lambda img, p, s: [(10, 10, 40, 40), (200, 100, 30, 30)], None)
-    assert len(app.areas) == 2 and all(a.ranges == [] for a in app.areas)
+    assert len(app.areas) == 3 and all(a.ranges == [] for a in app.areas[1:])
 
 
 def test_scan_error_and_cancel_add_nothing(app, dialogs, monkeypatch):
@@ -776,7 +781,7 @@ def test_scan_shows_each_frames_boxes_as_they_come(app, monkeypatch):
     assert not app.canvas.find_withtag("scanbox") and len(app.areas) == 1
 
 
-def test_face_detection_finds_faces_with_the_detector_chosen(app, monkeypatch):
+def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monkeypatch):
     names = []
 
     def finder(name):
@@ -793,8 +798,15 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, monkeypatch):
     w = next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
     assert w.detector.get() == "YuNet" and "recommended" in w.choice_texts["YuNet"]
     assert list(w.choice_texts) == list(bb.FACE_MODELS)
+    assert w.scale.get() == "1.2"
     w.detector.set("YOLOv9t-face")
     w.mode.set(bb.MODES["pixelate"])
+    for wrong in ("0.5", "big"):
+        w.scale.set(wrong)
+        w._find()
+    assert len(dialogs["errors"]) == 2 and "from 1 to 3" in dialogs["errors"][0]
+    assert names == [] and w.winfo_exists()  # nothing started
+    w.scale.set("1,5")  # a decimal comma will do too
     w._find()
     end = time.time() + 20
     while app.scan_cancel is not None and time.time() < end:
@@ -802,24 +814,8 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, monkeypatch):
     assert names == ["YOLOv9t-face"] and not w.winfo_exists()
     a, = app.areas
     assert a.mode == "pixelate" and a.ranges == [pytest.approx((0.0, 3.0), abs=0.02)]
-    assert a.rect_at(1.0) == (6, 16, 48, 48)  # the face plus a margin, all along
+    assert a.rect_at(1.0) == (0, 10, 60, 60)  # the face times 1.5, all along
     assert "1 area" in app.status.get()
-
-
-def test_find_areas_starts_from_the_ai_settings(app):
-    bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates",
-                         "frames": "frame", "step": "2", "effect": "pixelate", "follow": "off"})
-    w = bb.AiWindow(app)
-    assert w.preset.get() == "Number plates" and "plate" in w.prompt.get("1.0", "end").lower()
-    assert (w.whole.get(), w.step.get(), w.mode.get()) == (False, "2", bb.MODES["pixelate"])
-    assert w.follow.get() is False and w.moving.get() is False and w.track.get() is True
-    assert "disabled" in w.track_box.state()  # it follows moving areas only
-    w.moving.set(True)
-    assert "disabled" not in w.track_box.state()
-    w.preset.set("Faces")
-    w._preset_chosen()
-    assert "face" in w.prompt.get("1.0", "end").lower()
-    w.destroy()
 
 
 def tooltip_of(app, widget) -> str:
@@ -833,35 +829,52 @@ def tooltip_of(app, widget) -> str:
     return " ".join(texts)
 
 
-def test_find_areas_switches_have_a_question_mark_with_their_tooltip(app):
+def test_find_areas_starts_from_the_ai_settings_and_changes_none(app, monkeypatch):
+    bb.save_ai_settings({**bb.load_ai_settings(), "look_for": "Number plates",
+                         "frames": "frame", "step": "2", "effect": "pixelate", "follow": "off",
+                         "provider": "OpenAI", "url": "https://api.openai.com/v1",
+                         "model": "gpt-x", "key": "sk-o"})
+    before = bb.ai_settings_path().read_bytes()
     w = bb.AiWindow(app)
+    assert w.preset.get() == "Number plates" and "plate" in w.prompt.get("1.0", "end").lower()
+    assert (w.whole.get(), w.step.get(), w.mode.get()) == (False, "2", bb.MODES["pixelate"])
+    assert w.follow.get() is False and w.moving.get() is False and w.track.get() is True
+    assert "disabled" in w.track_box.state()  # it follows moving areas only
+    w.moving.set(True)
+    assert "disabled" not in w.track_box.state()
+    # Each switch has a question mark with its tooltip
     for box, words in ((w.follow_box, "two box sizes"), (w.moving_box, "moves with it"),
                        (w.track_box, "by how it looks")):
         mark = next(c for c in box.master.winfo_children() if c is not box)
         assert words in tooltip_of(app, mark)
-    w.destroy()
-
-
-def test_find_areas_asks_the_saved_model_and_changes_no_setting(app, monkeypatch):
-    bb.save_ai_settings({**bb.load_ai_settings(), "provider": "OpenAI",
-                         "url": "https://api.openai.com/v1", "model": "gpt-x", "key": "sk-o"})
-    before = bb.ai_settings_path().read_bytes()
+    w.preset.set("Faces")
+    w._preset_chosen()
+    assert "face" in w.prompt.get("1.0", "end").lower()
+    # Find areas asks the saved model, with the choices made here for this scan only
     seen = []
     monkeypatch.setattr(app, "start_scan", lambda *a: seen.append(a))
-    w = bb.AiWindow(app)
     w.preset.set("Number plates")
     w._preset_chosen()
     w.mode.set(bb.MODES["black"])
-    w.follow.set(False)
+    w.whole.set(True)
+    w.follow.set(True)
     w._find()
     prompt, s, step, mode = seen[0]
     assert "plate" in prompt.lower()
-    assert (s["model"], s["key"], step, mode) == ("gpt-x", "sk-o", 0.5, "black")
-    assert s["follow"] == "off"  # for this scan only
+    assert (s["model"], s["key"], step, mode) == ("gpt-x", "sk-o", 2.0, "black")
+    assert s["follow"] == "on"  # for this scan only
     assert bb.ai_settings_path().read_bytes() == before
 
 
-def test_ai_settings_window_saves_the_defaults(app, dialogs):
+def test_ai_settings_window_saves_the_defaults_and_refuses_what_cannot_work(app, dialogs):
+    for field, value in [("workers", "0"), ("workers", "x"), ("step", "-1"), ("model", " ")]:
+        w = bb.AiSettingsWindow(app)
+        getattr(w, field).set(value)
+        w._save()
+        assert w.winfo_exists() and dialogs["errors"], (field, value)
+        assert not bb.ai_settings_path().exists()
+        w.destroy()
+        dialogs["errors"].clear()
     w = bb.AiSettingsWindow(app)
     w.model.set("qwen3-vl:8b-instruct")
     w.preset.set("Screens and documents")
@@ -880,9 +893,7 @@ def test_ai_settings_window_saves_the_defaults(app, dialogs):
             == ["qwen3-vl:8b-instruct", "Screens and documents", "", "frame", "3", "black", "2",
                 "off", "on", "off"])
     assert not w.winfo_exists() and dialogs["errors"] == []
-
-
-def test_ai_settings_window_keeps_a_prompt_of_ones_own(app, dialogs):
+    # A prompt of one's own is kept, and Find areas starts from it
     w = bb.AiSettingsWindow(app)
     w.prompt.delete("1.0", "end")
     w.prompt.insert("1.0", "Every cat")
@@ -891,30 +902,17 @@ def test_ai_settings_window_keeps_a_prompt_of_ones_own(app, dialogs):
     assert "Every cat" in bb.AiWindow(app).prompt.get("1.0", "end")
 
 
-@pytest.mark.parametrize("field, value", [("workers", "0"), ("workers", "x"), ("step", "-1"),
-                                          ("model", " ")])
-def test_ai_settings_window_refuses_what_cannot_work(app, dialogs, field, value):
-    w = bb.AiSettingsWindow(app)
-    getattr(w, field).set(value)
-    w._save()
-    assert w.winfo_exists() and dialogs["errors"]
-    assert not bb.ai_settings_path().exists()
-    w.destroy()
-
-
-def test_ai_settings_window_fills_the_url_of_a_provider(app):
+def test_ai_settings_window_swaps_url_model_and_key_with_the_provider(app):
+    other, ollama = "Other (OpenAI-compatible)", "Ollama (local)"
     w = bb.AiSettingsWindow(app)
     w.provider.set("OpenRouter")
     w._provider_chosen()
     assert w.url.get() == "https://openrouter.ai/api/v1"
-    w.provider.set("Other (OpenAI-compatible)")
+    w.provider.set(other)
     w._provider_chosen()
     assert w.url.get() == ""  # for the user to type: never the provider's before
     w.destroy()
-
-
-def test_ai_settings_window_keeps_each_providers_url_and_model(app):
-    other, ollama = "Other (OpenAI-compatible)", "Ollama (local)"
+    # Each provider's URL and model as last saved or typed
     bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": other,
                          "url": "http://127.0.0.1:3456/v1", "model": "claude-haiku-5-5"})
     w = bb.AiSettingsWindow(app)
@@ -934,6 +932,17 @@ def test_ai_settings_window_keeps_each_providers_url_and_model(app):
     assert (s["provider"], s["model"]) == (ollama, "qwen3-vl:8b-instruct")
     assert bb.ai_server(s["servers"], other) == {"url": "http://127.0.0.1:3456/v1",
                                                  "model": "claude-haiku-5-5"}
+    # Each provider's key, as saved or typed
+    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "key": "sk-o"})
+    w = bb.AiSettingsWindow(app)
+    assert w.key.get() == "sk-o"
+    for provider, key in (("Mistral", ""), ("OpenAI", "sk-o"), ("Mistral", "sk-m")):
+        if provider == "OpenAI":
+            w.key.set("sk-m")  # typed for Mistral, kept for it
+        w.provider.set(provider)
+        w._provider_chosen()
+        assert w.key.get() == key
+    w.destroy()
 
 
 def test_ai_settings_window_lists_the_models_of_the_server(app, fake_api):
@@ -990,69 +999,35 @@ def test_ai_settings_window_tests_the_speed_on_the_open_video(app, monkeypatch):
     w.destroy()
 
 
-def test_ai_settings_window_swaps_the_key_with_the_provider(app):
-    bb.save_ai_settings({**bb.AI_DEFAULTS, "provider": "OpenAI", "key": "sk-o"})
-    w = bb.AiSettingsWindow(app)
-    assert w.key.get() == "sk-o"
-    for provider, key in (("Mistral", ""), ("OpenAI", "sk-o"), ("Mistral", "sk-m")):
-        if provider == "OpenAI":
-            w.key.set("sk-m")  # typed for Mistral, kept for it
-        w.provider.set(provider)
-        w._provider_chosen()
-        assert w.key.get() == key
-    w.destroy()
-
-
-def test_scan_blocks_render_and_opening_another_video(app, dialogs, media, monkeypatch, tmp_path):
-    def slow(img, p, s):
-        time.sleep(0.5)
-        return [(10, 10, 40, 40)]
-    monkeypatch.setattr(bb, "detect", slow)
+def test_a_scan_and_a_render_never_run_together(app, dialogs, media, monkeypatch, tmp_path):
     monkeypatch.setattr(bb.messagebox, "askokcancel", lambda *a: True)
-    monkeypatch.setattr(bb.messagebox, "askyesno", lambda *a: True)  # quit stops a job left running
-    app.new_area()
-    app.set_rect(10, 10, 50, 50)
-    app.start_scan("faces", dict(bb.AI_DEFAULTS), 1.0, "blur")
-    dialogs["save_as"] = str(tmp_path / "out.mp4")
-    app.render()
-    assert "Rendering" not in app.status.get()  # no render while the scan runs
-    assert app.open_video(str(media["mkv"])) is False
-    app.open_project(str(tmp_path / "missing.json"))
-    assert app.video == media["mp4"]
-    end = time.time() + 20
-    while app.scan_cancel is not None and time.time() < end:
-        pump(app)
-    assert all(a.clipped(app.info.width, app.info.height) for a in app.areas)
-
-
-def test_render_blocks_a_scan(app, monkeypatch):
-    import subprocess
-    import sys
     monkeypatch.setattr(bb.messagebox, "askyesno", lambda *a: True)  # quit stops a job left running
     app.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
     try:
-        app.start_scan("faces", dict(bb.AI_DEFAULTS), 1.0, "blur")
+        app.start_scan("faces", dict(bb.AI_DEFAULTS), 1.0, "blur")  # while a render runs
         assert app.scan_cancel is None
     finally:
         app.proc.kill()
         app.proc.wait()
         app.proc = None
 
-
-def test_a_render_that_cannot_start_ends_with_the_error(app, dialogs, monkeypatch, tmp_path):
-    """The window must not stay "Rendering…" for a process that never started."""
-    def cannot_start(*a, **k):
-        raise OSError(206, "The filename or extension is too long")
-    monkeypatch.setattr(bb, "run_ffmpeg", cannot_start)
+    def slow(img, p, s):
+        time.sleep(0.5)
+        return [(10, 10, 40, 40)]
+    monkeypatch.setattr(bb, "detect", slow)
     app.new_area()
-    app.full.set(True)
+    app.set_rect(10, 10, 50, 50)
+    app.start_scan("faces", dict(bb.AI_DEFAULTS), 1.0, "blur")
     dialogs["save_as"] = str(tmp_path / "out.mp4")
     app.render()
-    end = time.time() + 5
-    while app.working and time.time() < end:
+    assert "Rendering" not in app.status.get()  # no render while the scan runs
+    assert app.open_video(str(media["mkv"])) is False  # nor another video
+    app.open_project(str(tmp_path / "missing.json"))
+    assert app.video == media["mp4"]
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
         pump(app)
-    assert not app.working and str(app.render_btn.cget("state")) == "normal"
-    assert any("too long" in e for e in dialogs["errors"])
+    assert all(a.clipped(app.info.width, app.info.height) for a in app.areas)
 
 
 # Merging areas --------------------------------------------------------------
@@ -1075,7 +1050,7 @@ def red_outlines(app):
                and app.canvas.itemcget(i, "outline") == "#ff3030")
 
 
-def test_shift_click_on_the_frame_adds_and_removes_areas(app):
+def test_shift_click_selects_areas_delete_removes_them_and_ctrl_z_brings_them_back(app, dialogs):
     add_areas(app, [10, 40, 70])
     app.select_area(0)
     app._toggle_press(Click(app, 75, 15))  # area 3
@@ -1087,20 +1062,13 @@ def test_shift_click_on_the_frame_adds_and_removes_areas(app):
     app._toggle_press(Click(app, 300, 300))  # no area there: nothing changes
     assert app.area_list.curselection() == (2,)
     assert app.canvas.bind("<Shift-ButtonPress-1>") and app.canvas.bind("<Control-ButtonPress-1>")
-
-
-def test_delete_removes_every_selected_area_and_ctrl_z_brings_them_back(app, dialogs):
-    add_areas(app, [10, 40, 70])
     app.select_area(0)
     app._toggle_press(Click(app, 75, 15))
-    app.delete_area()
+    app.delete_area()  # every selected area
     assert [a.x for a in app.areas] == [40] and app.cur == 0
     app.undo_last()
     assert [a.x for a in app.areas] == [10, 40, 70]
-
-
-def test_delete_all_asks_first_and_can_be_undone(app, dialogs):
-    add_areas(app, [10, 40, 70])
+    # Delete all asks first
     dialogs["yes"] = False
     app.delete_all()
     assert len(app.areas) == 3
@@ -1127,48 +1095,33 @@ def test_merge_nearby_areas_shows_the_count_and_undoes(app, dialogs):
     assert [a.x for a in app.areas] == [10, 25, 200] and app.area_list.size() == 3
     app.undo_last()
     assert len(app.areas) == 3 and "Nothing to undo" in app.status.get()
+    # Undo leaves the areas alone once they changed
+    app._merge([[0, 1]], "merge")
+    app.select_area(0)
+    app.set_rect(50, 50, 10, 10)  # an edit after the merge
+    app.undo_last()
+    assert [(a.x, a.y) for a in app.areas] == [(50, 50), (200, 10)] and "changed" in app.status.get()
 
 
-def test_merge_nearby_remembers_its_switches(app, dialogs):
+def test_merge_nearby_switches_change_what_merges_and_are_remembered(app, dialogs):
+    add_areas(app, [10, 25])
+    app.areas[0].ranges, app.areas[1].ranges = [(0.0, 1.0)], [(2.0, 3.0)]
     w = bb.MergeWindow(app)
     assert w.same_time.get() and w.limit.get()  # both on at first
+    assert "Nothing to merge" in w.count.cget("text")  # only areas on together
     w.same_time.set(False)
+    assert "2 areas become 1" in w.count.cget("text")
+    app.areas[1].x, app.areas[1].w = 300, 10  # a long way right, same row
+    w.dist.set("300")
+    assert "Nothing to merge" in w.count.cget("text")  # small areas stay small
     w.limit.set(False)
-    w.destroy()
+    assert "2 areas become 1" in w.count.cget("text")
+    w._merge()
+    assert len(app.areas) == 1
     assert bb.load_settings()["merge_same_time"] is False
     w = bb.MergeWindow(app)
     assert not w.same_time.get() and not w.limit.get()
     w.destroy()
-
-
-def test_merge_nearby_keeps_small_areas_small_unless_unticked(app, dialogs):
-    add_areas(app, [10, 25])
-    app.areas[1].x, app.areas[1].w = 300, 10  # a long way right, same row
-    w = bb.MergeWindow(app)
-    w.dist.set("300")
-    assert "Nothing to merge" in w.count.cget("text")
-    w.limit.set(False)
-    assert "2 areas become 1" in w.count.cget("text")
-    w.destroy()
-
-
-def test_merge_nearby_takes_only_areas_on_together_unless_unticked(app, dialogs):
-    add_areas(app, [10, 25])
-    app.areas[0].ranges, app.areas[1].ranges = [(0.0, 1.0)], [(2.0, 3.0)]
-    w = bb.MergeWindow(app)
-    assert w.same_time.get() and "Nothing to merge" in w.count.cget("text")
-    w.same_time.set(False)
-    assert "2 areas become 1" in w.count.cget("text")
-    w._merge()
-    assert len(app.areas) == 1
-
-
-def test_undo_leaves_the_areas_alone_once_they_changed(app, dialogs):
-    add_areas(app, [10, 25])
-    app._merge([[0, 1]], "merge")
-    app.set_rect(50, 50, 10, 10)  # an edit after the merge
-    app.undo_last()
-    assert [(a.x, a.y) for a in app.areas] == [(50, 50)] and "changed" in app.status.get()
 
 
 def test_merge_selected_areas(app, dialogs):
@@ -1190,22 +1143,24 @@ def test_merge_selected_areas(app, dialogs):
 
 # Playback -------------------------------------------------------------------
 
-def test_play_moves_the_playhead_in_real_time_and_pause_stops_it(app):
+def test_play_moves_the_playhead_in_real_time_until_a_pause_or_the_end(app):
     app.seek(0.5)
     wait_frame(app)
     app.toggle_play()
     assert app.playing
     pump(app, 0.6)
     assert 0.3 < app.pos.get() - 0.5 < 0.8  # about 0.6 s, a frame or two behind
+    end = time.time() + 2
+    while app.play_after is None and time.time() < end:  # pause between two frames
+        app.root.update()
+    assert app.play_after is not None
     app.toggle_play()
-    assert not app.playing
+    assert not app.playing and app.play_after is None  # the next frame is not asked for
     wait_frame(app)
     t = app.pos.get()
     pump(app, 0.3)
     assert app.pos.get() == pytest.approx(t, abs=TOL)
-
-
-def test_play_stops_at_the_end_and_starts_over_from_there(app):
+    # At the end it stops, and starts over from there
     app.seek(app.info.duration - 0.2)
     wait_frame(app)
     app.toggle_play()
@@ -1216,42 +1171,7 @@ def test_play_stops_at_the_end_and_starts_over_from_there(app):
     app.toggle_play()
 
 
-def test_a_seek_pauses_playback(app):
-    app.toggle_play()
-    pump(app, 0.1)
-    app.step(1)
-    assert not app.playing
-
-
-def test_a_job_shows_the_time_left(app):
-    app.status.set("Asking m about 239 frames…")
-    app._set_busy(True)
-    app._show_progress(10)
-    assert app.status.get() == "Asking m about 239 frames…"  # too early to tell
-    app.job_t0 -= 10  # 10 s spent for a quarter
-    app._show_progress(25)
-    assert app.status.get() == "Asking m about 239 frames… 25%, about 30 s left"
-    assert app.progress["value"] == 25
-    app.scan_cancel = bb.threading.Event()
-    app.scan_cancel.set()
-    app.status.set("Cancelling…")
-    app._show_progress(50)
-    assert app.status.get() == "Cancelling…"
-    app.scan_cancel = None
-    app._set_busy(False)
-
-
-def test_back_to_the_start_with_the_button_or_home(app):
-    app.seek(1.0)
-    wait_frame(app)
-    app.toggle_play()
-    app.start_btn.invoke()
-    assert app.pos.get() == 0 and not app.playing
-    assert "<Key-Home>" in app.root.bind()
-    assert ("Home", "Back to the start") in bb.SHORTCUTS
-
-
-def test_space_plays_except_on_a_button_or_a_text_field(app):
+def test_space_a_seek_and_home_control_playback(app):
     class Event:
         def __init__(self, widget):
             self.widget = widget
@@ -1263,6 +1183,17 @@ def test_space_plays_except_on_a_button_or_a_text_field(app):
     assert app.playing
     app._space(Event(app.canvas))
     assert not app.playing
+    app.toggle_play()
+    pump(app, 0.1)
+    app.step(1)  # a seek pauses
+    assert not app.playing
+    app.seek(1.0)
+    wait_frame(app)
+    app.toggle_play()
+    app.start_btn.invoke()  # back to the start
+    assert app.pos.get() == 0 and not app.playing
+    assert "<Key-Home>" in app.root.bind()
+    assert ("Home", "Back to the start") in bb.SHORTCUTS
 
 
 # Drag and drop --------------------------------------------------------------
@@ -1273,8 +1204,14 @@ class Drop:
         self.data = " ".join("{%s}" % p for p in paths)
 
 
-def test_the_window_takes_dropped_files(app):
+def test_dropped_videos_open_the_first_and_say_so(app, dialogs, media, tmp_path):
     assert app.root.bind("<<Drop>>")
+    video = tmp_path / "a clip with spaces.mkv"
+    shutil.copy(media["mkv"], video)
+    app._drop(Drop(video))
+    assert app.video == video
+    app._drop(Drop(media["mkv"], media["ts"]))
+    assert app.video == media["mkv"] and "2 files" in app.status.get()
 
 
 def test_a_plain_tk_root_takes_dropped_files_too():
@@ -1287,36 +1224,3 @@ def test_a_plain_tk_root_takes_dropped_files_too():
                          timeout=60, cwd=Path(bb.__file__).parent)
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == "True"
-
-
-def test_dropping_a_video_opens_it(app, dialogs, media, tmp_path):
-    video = tmp_path / "a clip with spaces.mkv"
-    shutil.copy(media["mkv"], video)
-    app._drop(Drop(video))
-    assert app.video == video
-
-
-def test_dropping_a_project_opens_it(app, dialogs, media, tmp_path):
-    app.new_area()
-    app.set_rect(10, 10, 20, 20)
-    dialogs["save_as"] = str(tmp_path / "p.blurbox")
-    assert app.save_project()
-    app.open_video(str(media["mkv"]))
-    app._drop(Drop(tmp_path / "p.blurbox"))
-    assert app.project == tmp_path / "p.blurbox" and len(app.areas) == 1
-
-
-def test_dropping_on_unsaved_changes_asks_first(app, dialogs, media):
-    app.new_area()
-    app.set_rect(10, 10, 20, 20)
-    dialogs["discard"] = None  # Cancel
-    app._drop(Drop(media["mkv"]))
-    assert app.video == media["mp4"]
-    dialogs["discard"] = False  # Don't save
-    app._drop(Drop(media["mkv"]))
-    assert app.video == media["mkv"]
-
-
-def test_dropping_several_files_opens_the_first_and_says_so(app, dialogs, media):
-    app._drop(Drop(media["mkv"], media["ts"]))
-    assert app.video == media["mkv"] and "2 files" in app.status.get()
