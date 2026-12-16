@@ -219,6 +219,34 @@ def test_10_bit_video_keeps_its_bit_depth_in_the_areas_and_around_them(media, tm
     assert len(after) == len(before) and after[:rows] == before[:rows]
 
 
+@pytest.mark.parametrize("codec, pix_fmt", [("qtrle", "rgb24"), ("ffv1", "gbrp")])
+def test_rgb_video_keeps_its_colours_outside_the_areas_and_the_black_box_is_black(
+        tmp_path, codec, pix_fmt):
+    import numpy as np
+    src, out = tmp_path / ("rgb.mov" if codec == "qtrle" else "rgb.mkv"), tmp_path / "out.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=s=64x64:d=0.2", "-c:v", codec, "-pix_fmt", pix_fmt, str(src)],
+                   check=True)
+    areas = [Area(0, 0, 16, 16, "black"), Area(32, 32, 16, 16, "blur", 5)]
+    info = bb.probe(src)
+    assert av.VideoFormat(info.pix_fmt).is_rgb
+    fg = bb.build_filter([(a, a.clipped(64, 64)) for a in areas], info)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-filter_complex", fg,
+                    "-map", "[v]", "-c:v", "ffv1", str(out)], check=True)
+
+    def rgb(path):
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-f",
+                              "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True, check=True).stdout
+        return np.frombuffer(raw, np.uint8).reshape(64, 64, 3).astype(int)
+
+    before, after = rgb(src), rgb(out)
+    outside = np.ones((64, 64), bool)
+    outside[0:16, 0:16] = outside[32:48, 32:48] = False
+    assert np.abs(before - after)[outside].mean() < 2
+    assert after[0:16, 0:16].max() <= 2
+
+
 # Render: streams ------------------------------------------------------------
 
 def test_hdr_is_probed_and_rendered_with_its_codec_depth_and_colour(media, tmp_path):

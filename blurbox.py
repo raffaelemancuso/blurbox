@@ -791,16 +791,25 @@ def build_filter(items: list[Item], info: VideoInfo) -> str:
     frame by sendcmd commands: drawbox works out its position only once, and
     an overlay per area took 39 ms a frame for 150 areas at 1080p."""
     pad = 0.5 / info.fps  # frames exactly at a rounded start/end count as inside
+    rgb = False
     try:
-        top = (1 << av.VideoFormat(info.pix_fmt).components[0].bits) - 1
+        fmt = av.VideoFormat(info.pix_fmt)
+        rgb, top = fmt.is_rgb, (1 << fmt.components[0].bits) - 1
     except (ValueError, TypeError):
         top = 255
+    # lutyuv needs YUV: ffmpeg would convert an RGB mask itself and it would
+    # stop being pure black and white. 16-bit YUV holds RGB's every level
+    work = "yuv444p16le" if rgb else info.pix_fmt
+    if rgb:
+        top = 65535
     # The mask is drawn in 8 bits (drawbox has no 10-bit), then set to exactly
     # 0 or the maximum in the video's own format: maskedmerge then passes the
     # pixels outside the areas through untouched, and inside shows the effect
-    to_video = f"format={info.pix_fmt}," if info.pix_fmt else ""
+    to_video = f"format={work}," if work else ""
     binary = ":".join(f"{c}='gt(val,0)*{top}'" for c in "yuv")
     parts, cur = [], "0:v"
+    if rgb:
+        parts, cur = [f"[0:v]format={work}[w]"], "w"
     for i, ((mode, strength), members) in enumerate(effect_groups(items)):
         chain = ",".join(f"{n}={a}" for n, a in effect_chain(mode, info.width, info.height,
                                                              strength, info.full_range))
