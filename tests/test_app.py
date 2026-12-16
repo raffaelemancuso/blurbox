@@ -784,7 +784,7 @@ def test_scan_shows_each_frames_boxes_as_they_come(app, monkeypatch):
 def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monkeypatch):
     names = []
 
-    def finder(name, score, gpu=False, say=None):
+    def finder(name, score, gpu=False, say=None, kinds=()):
         names.append((name, score, gpu))
         return lambda bgr: [(10, 20, 40, 40)]
     monkeypatch.setattr(bb, "face_finder", finder)
@@ -849,7 +849,7 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
 def test_text_detection_covers_the_writing_with_its_own_choices(app, dialogs, monkeypatch):
     names = []
 
-    def finder(name, score, gpu=False, say=None):
+    def finder(name, score, gpu=False, say=None, kinds=()):
         names.append((name, score, gpu))
         return lambda bgr: [(10, 20, 40, 10)]
     monkeypatch.setattr(bb, "face_finder", finder)
@@ -885,6 +885,59 @@ def test_text_detection_covers_the_writing_with_its_own_choices(app, dialogs, mo
     w.destroy()
     s = bb.load_settings()  # Face detection's are its own
     assert (s["face_effect"], s["face_box_size"], s["face_gpu"]) == ("blur", 1.2, False)
+
+
+def test_object_detection_covers_the_kinds_ticked_with_its_own_choices(app, dialogs,
+                                                                       monkeypatch):
+    names = []
+
+    def finder(name, score, gpu=False, say=None, kinds=()):
+        names.append((name, score, gpu, kinds))
+        return lambda bgr: [(10, 20, 40, 10)]
+    monkeypatch.setattr(bb, "face_finder", finder)
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
+    bar = app.root.nametowidget(app.root["menu"])
+    ai = app.root.nametowidget(bar.entrycget(
+        next(i for i in range(bar.index("end") + 1) if bar.entrycget(i, "label") == "AI"),
+        "menu"))
+    item = next(i for i in range(ai.index("end") + 1)
+                if ai.type(i) == "command" and ai.entrycget(i, "label") == "Object detection…")
+
+    def window():
+        ai.invoke(item)
+        return next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
+
+    def ticked(w):
+        return {k: v.get() for k, v in w.kinds.items()}
+    w = window()
+    assert w.title() == "Object detection" and w.detector.get() == "YOLOX"
+    assert ticked(w) == {"people": True, "vehicles": False, "screens": False}
+    assert (w.scale.get(), w.score.get(), w.mode.get(), w.gpu.get()) == (
+        "1.2", "0.35", bb.MODES["blur"], False)
+    w.kinds["people"].set(False)
+    w._find()
+    assert "at least one" in dialogs["errors"][-1]
+    assert names == [] and w.winfo_exists()  # nothing started
+    w.kinds["vehicles"].set(True)
+    w.kinds["screens"].set(True)
+    w.mode.set(bb.MODES["pixelate"])
+    w.scale.set("1.5")
+    w.score.set("0.5")
+    w.gpu.set(True)
+    w._find()
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    assert names == [("YOLOX", 0.5, True, ("vehicles", "screens"))] and not w.winfo_exists()
+    a, = app.areas
+    assert a.mode == "pixelate" and a.rect_at(1.0) == (0, 18, 60, 15)  # the object times 1.5
+    w = window()  # starts from the choices of the last search for objects
+    assert ticked(w) == {"people": False, "vehicles": True, "screens": True}
+    assert (w.mode.get(), w.scale.get(), w.score.get(), w.gpu.get()) == (
+        bb.MODES["pixelate"], "1.5", "0.5", True)
+    w.destroy()
+    s = bb.load_settings()  # Face and Text detection's are their own
+    assert (s["face_effect"], s["text_effect"], s["text_gpu"]) == ("blur", "blur", False)
 
 
 def tooltip_of(app, widget) -> str:

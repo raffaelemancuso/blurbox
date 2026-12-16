@@ -972,7 +972,18 @@ def test_text_detection_boxes_each_line_of_a_document(face_models, monkeypatch):
     assert len(bb.face_finder(bb.TEXT_MODEL, 0.995)(text_document())) < len(lines)  # fewer so sure
 
 
-@pytest.mark.parametrize("name", [*bb.FACE_MODELS, bb.TEXT_MODEL])
+def test_object_detection_finds_the_kinds_chosen_and_no_others(face_models, monkeypatch):
+    use_config(monkeypatch, face_models)
+    found = sorted(bb.face_finder(bb.OBJECT_MODEL, kinds=("people",))(tos_frame()))
+    # The two people, head to the frame's bottom edge
+    people = [(298, 45, 292, 489), (635, 65, 277, 469)]
+    assert len(found) == len(people)
+    for a, b in zip(found, people):
+        assert near(a, b, 4), (a, b)
+    assert bb.face_finder(bb.OBJECT_MODEL, kinds=("vehicles", "screens"))(tos_frame()) == []
+
+
+@pytest.mark.parametrize("name", [*bb.FACE_MODELS, bb.TEXT_MODEL, bb.OBJECT_MODEL])
 def test_on_the_graphics_card_a_model_finds_what_it_finds_with_opencv(
         name, face_models, monkeypatch):
     pytest.importorskip("onnxruntime")

@@ -3,7 +3,8 @@
 A small desktop tool to hide parts of a video, such as faces, number plates
 or personal data. Let a face detector on your PC find every face
 ([Face detection](#face-detection)), a text detector every piece of writing
-([Text detection](#text-detection)), let an AI model find anything you
+([Text detection](#text-detection)), an object detector every person,
+vehicle or screen ([Object detection](#object-detection)), let an AI model find anything you
 describe ([Finding areas with AI](#finding-areas-with-ai)), or draw the
 rectangles yourself. Then cover each area with a black box, a blur or pixelation, all
 the time or only during chosen time ranges. It is a GUI around ffmpeg and
@@ -402,6 +403,32 @@ The model, 2.4 MB, is PaddleOCR's PP-OCRv3 text detector, as
 publishes it (Apache-2.0); blurbox downloads it the first time, as the face
 models.
 
+## Object detection
+
+**AI → Object detection…** does the same for whole objects, with an object
+detector on this PC: tick what to cover, and every one it finds, at every
+frame, becomes an area that moves with it.
+
+- **People**, whole: the body of a child, not only the face.
+- **Vehicles**: cars, motorbikes, buses and trucks, number plates included.
+- **Screens**: TVs and monitors, laptops and phones.
+
+It has the same Effect, Box size, Least score (0.35 by default) and Graphics
+card choices, kept apart from the others'. On the 24-second 1080p basketball
+video above it covered almost every person, on the court and on the bench,
+in 51 areas; someone half out of the frame or blurred by a quick move can be
+missed for a moment. That took 135 s on the CPU and 67 s on the graphics
+card, with the same areas. On two short laptop videos it followed the
+laptop the whole time, closed or open, seen from the front or from behind:
+the graphics card was 2.5 and 3.7 times as fast. It can take what looks
+like one of its kinds for one: on the Big Buck Bunny frame at the top, it
+scored the cartoon squirrel 0.45 as a person. So check the areas.
+
+The model, 36 MB, is Megvii's YOLOX, trained on the 80 kinds of object of
+the COCO dataset, as
+[OpenCV's model zoo](https://huggingface.co/opencv/object_detection_yolox)
+publishes it (Apache-2.0); blurbox downloads it the first time.
+
 ## Command line
 
 The same work without the window, for scripts or a folder of videos:
@@ -412,6 +439,7 @@ blurbox render video.blurbox                  # writes video_covered.mp4
 blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
 blurbox render video.mp4 --faces              # Face detection on this PC, no AI model
 blurbox render video.mp4 --text               # Text detection on this PC, no AI model
+blurbox render video.mp4 --objects people,screens   # Object detection on this PC
 ```
 
 `find` writes a project, which `render` renders and the window opens: open it
@@ -442,11 +470,17 @@ detection), whatever the window was left with.
 same `--box-size`, `--least-score` (at first 0.6), `--effect` and `--gpu`,
 taking the options left out from AI → Text detection.
 
+`--objects` finds the objects as [Object detection](#object-detection) does:
+`--objects people`, `vehicles` or `screens`, or several joined by commas
+(`--objects people,screens`); without a value, those ticked in AI → Object
+detection (at first, people). It takes the same `--box-size`,
+`--least-score` (at first 0.35), `--effect` and `--gpu`.
+
 `render` writes next to the video unless `-o` says where, `--quality`
 sets the CRF, and `--gpu` encodes on the graphics card (see Output), and
-with `--faces` or `--text` finds them on it too. A
+with `--faces`, `--text` or `--objects` finds them on it too. A
 video given to `render` takes the same options as `find`, but needs
-`--look-for`, `--prompt`, `--faces` or `--text`.
+`--look-for`, `--prompt`, `--faces`, `--text` or `--objects`.
 Neither command replaces an existing file without `--force`. Progress goes to
 the error output; `blurbox find --help` and `blurbox render --help` list
 every option.
