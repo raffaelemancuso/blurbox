@@ -1516,6 +1516,22 @@ def test_select_all_then_a_new_effect_or_strength_changes_every_selected_area(ap
     assert app.area_list.curselection() == (0, 1, 2) and app.cur == 0
 
 
+def test_the_effect_the_panel_already_shows_still_goes_to_every_selected_area(app, dialogs):
+    add_areas(app, [10, 40, 70])
+    app.areas[0].mode = app.areas[1].mode = "pixelate"
+    app.areas[2].mode = "blur"
+    app.areas[1].strength = 9
+    app._sync_widgets()
+    app.select_all_btn.invoke()
+    assert app.cur == 2 and app.mode.get() == "blur"  # the panel shows area 3: Blur
+    app.mode.set("blur")  # the effect clicked again, for all
+    assert [a.mode for a in app.areas] == ["blur"] * 3
+    assert app.areas[1].strength == 9  # only the effect changed
+    strengths = [a.strength for a in app.areas]
+    app.strength.set("")  # half typed: nothing changes yet
+    assert [a.strength for a in app.areas] == strengths
+
+
 # Playback -------------------------------------------------------------------
 
 def test_play_moves_the_playhead_in_real_time_until_a_pause_or_the_end(app):

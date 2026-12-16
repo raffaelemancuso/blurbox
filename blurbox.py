@@ -3437,8 +3437,10 @@ class App:
 
         self._build()
         self.dark.trace_add("write", lambda *_: self._set_theme())
-        for v in (*self.rect_vars.values(), self.mode, self.strength, self.full):
+        for v in (*self.rect_vars.values(), self.full):
             v.trace_add("write", lambda *_: self._area_edited())
+        self.mode.trace_add("write", lambda *_: self._area_edited("mode"))
+        self.strength.trace_add("write", lambda *_: self._area_edited("strength"))
         self.show_effect.trace_add("write", lambda *_: self.schedule_redraw())
         self.numbers.trace_add("write", lambda *_: self.draw_areas())
         self.outlines.trace_add("write", lambda *_: self.draw_areas())
@@ -4273,7 +4275,7 @@ class App:
             self._refresh_areas()
         return self.areas[self.cur] if self.cur is not None else None
 
-    def _strength_or(self, default: int) -> int:
+    def _strength_or(self, default: int | None) -> int | None:
         try:
             return max(1, int(self.strength.get()))
         except ValueError:
@@ -4315,8 +4317,9 @@ class App:
         for box in self.rect_boxes:
             box.config(state=state)
 
-    def _area_edited(self):
-        """A widget of the selected area changed: store it in the area."""
+    def _area_edited(self, field: str | None = None):
+        """A widget of the selected area changed (`field`: the effect or the
+        strength, if one of them): store it in the area."""
         if self.syncing or not self.info:
             return
         self._mode_changed()
@@ -4331,10 +4334,12 @@ class App:
         # A moving area takes a key only when its box really changes
         if rect and rect != tuple(a.rect_at(self._now())):
             a.set_at(self._now(), *rect, near=0.5 / self.info.fps)
-        # A new effect or strength goes to every selected area; what was not
-        # changed (an area's own strength, when only the effect is) stays
-        new = {"mode": self.mode.get(), "strength": self._strength_or(a.strength)}
-        changed = {k: v for k, v in new.items() if getattr(a, k) != v}
+        # The effect or strength set goes to every selected area, even one the
+        # panel already showed; what was not set (an area's own strength, when
+        # only the effect is) stays, and a half-typed strength changes nothing
+        new = {k: v for k, v in (("mode", self.mode.get()), ("strength", self._strength_or(None)))
+               if v is not None}
+        changed = {k: v for k, v in new.items() if k == field or getattr(a, k) != v}
         a.full = self.full.get()
         for i in sorted(set(self.area_list.curselection()) | {self.cur}):
             for k, v in (new if i == self.cur else changed).items():
