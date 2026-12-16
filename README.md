@@ -4,7 +4,8 @@ A small desktop tool to hide parts of a video, such as faces, number plates
 or personal data. Let a face detector on your PC find every face
 ([Face detection](#face-detection)), a text detector every piece of writing
 ([Text detection](#text-detection)), an object detector every person,
-vehicle or screen ([Object detection](#object-detection)), let an AI model find anything you
+vehicle or screen ([Object detection](#object-detection)), a plate detector
+every number plate ([Plate detection](#plate-detection)), let an AI model find anything you
 describe ([Finding areas with AI](#finding-areas-with-ai)), or draw the
 rectangles yourself. Then cover each area with a black box, a blur or pixelation, all
 the time or only during chosen time ranges. It is a GUI around ffmpeg and
@@ -429,6 +430,32 @@ the COCO dataset, as
 [OpenCV's model zoo](https://huggingface.co/opencv/object_detection_yolox)
 publishes it (Apache-2.0); blurbox downloads it the first time.
 
+## Plate detection
+
+**AI → Plate detection…** does the same for number plates, with a plate
+detector on this PC: every plate it finds, at every frame, becomes an area
+that moves with it. It has the same Effect, Box size and Least score (0.4 by
+default) choices, kept apart from the others', and runs on the CPU only: the
+graphics card's DirectML cannot load the model.
+
+It was trained on plates from all over the world, and finds European ones
+well. On 11 photos of cars with a readable Italian, French, Belgian,
+German, Danish or Dutch plate it found the plate in front in every one,
+most at a score of 0.77 to 0.88, and plates a few cars away too, with
+almost no boxes on signs or stickers. A small plate seen from the side
+scored 0.45, and one a few metres away on a Paris street only 0.23, so it
+was missed. On a 28-second 1080p video of a bus at night it covered the
+plate whenever the bus faced the camera, in about 70 s on the CPU. It looks
+at the whole frame at once, so a plate only a few pixels wide, far down a
+street, can be missed. Check the areas.
+
+The model, 18 MB, is
+[tinylens' license plate detector](https://huggingface.co/tinylens/license-plate-detector-small)
+(small), a D-FINE nano (Apache-2.0) trained on the plates in
+[Open Images](https://storage.googleapis.com/openimages/web/index.html)
+(annotations CC BY 4.0, photos CC BY 2.0); blurbox downloads it the first
+time.
+
 ## Command line
 
 The same work without the window, for scripts or a folder of videos:
@@ -440,6 +467,7 @@ blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
 blurbox render video.mp4 --faces              # Face detection on this PC, no AI model
 blurbox render video.mp4 --text               # Text detection on this PC, no AI model
 blurbox render video.mp4 --objects people,screens   # Object detection on this PC
+blurbox render video.mp4 --plates             # Plate detection on this PC
 ```
 
 `find` writes a project, which `render` renders and the window opens: open it
@@ -476,11 +504,16 @@ taking the options left out from AI → Text detection.
 detection (at first, people). It takes the same `--box-size`,
 `--least-score` (at first 0.35), `--effect` and `--gpu`.
 
+`--plates` finds the number plates as [Plate detection](#plate-detection)
+does, with the same `--box-size`, `--least-score` (at first 0.4) and
+`--effect`, on the CPU: `find` refuses `--gpu` with it.
+
 `render` writes next to the video unless `-o` says where, `--quality`
 sets the CRF, and `--gpu` encodes on the graphics card (see Output), and
-with `--faces`, `--text` or `--objects` finds them on it too. A
+with `--faces`, `--text` or `--objects` finds them on it too (`--plates`
+are still found on the CPU). A
 video given to `render` takes the same options as `find`, but needs
-`--look-for`, `--prompt`, `--faces`, `--text` or `--objects`.
+`--look-for`, `--prompt`, `--faces`, `--text`, `--objects` or `--plates`.
 Neither command replaces an existing file without `--force`. Progress goes to
 the error output; `blurbox find --help` and `blurbox render --help` list
 every option.
@@ -541,9 +574,9 @@ uv run blurbox find video.mp4 --faces -o after.blurbox   # after the change
 uv run python tools/face_stats.py before.blurbox after.blurbox --png differ.png
 ```
 
-`tools/bench_detection.py` times Face, Text and Object detection: for each
-video and detection, `blurbox find` on the CPU and then on the graphics
-card, with a table of seconds, speed-up and areas found. Its clock leaves
+`tools/bench_detection.py` times Face, Text, Object and Plate detection: for
+each video and detection, `blurbox find` on the CPU and then on the graphics
+card (plates on the CPU only), with a table of seconds, speed-up and areas found. Its clock leaves
 out the program's start, which the timings above include, so its speed-ups
 come out higher (on a laptop video, 5.0 times for screens instead of 2.5).
 Run it after updating onnxruntime or the card's driver, or on another PC.

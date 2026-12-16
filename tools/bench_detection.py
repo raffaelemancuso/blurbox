@@ -1,9 +1,9 @@
-"""Time AI > Face, Text and Object detection on some videos, on this PC's
-processor and then on the graphics card.
+"""Time AI > Face, Text, Object and Plate detection on some videos, on this
+PC's processor and then on the graphics card.
 
 For each video and each detection given to --detect, `blurbox find` runs on
 the CPU and then with --gpu (if blurbox[gpu] is installed and finds a
-card); the table gives the seconds each took, the speed-up and the areas
+card; plates on the CPU only); the table gives the seconds each took, the speed-up and the areas
 found. The models are downloaded before the clock starts, and the clock
 leaves out the program's start (a few seconds, which the README's timings
 include), since the runs share one Python process. The other choices
@@ -37,13 +37,14 @@ def detection(text: str) -> tuple[str, list[str], str]:
         kinds = ",".join(bb._object_kinds(value)) if value else ""
         return (f"objects:{kinds}" if kinds else "objects", ["--objects", *[kinds] * bool(kinds)],
                 bb.OBJECT_MODEL)
-    if what == "text" and not value:
-        return "text", ["--text"], bb.TEXT_MODEL
+    if what in ("text", "plates") and not value:
+        return what, [f"--{what}"], bb.TEXT_MODEL if what == "text" else bb.PLATE_MODEL
     if what == "faces" and value in ("", *bb.FACES):
         return (text, ["--faces", *[value] * bool(value)],
                 bb.FACES[value] if value else bb.face_choices()[0])
     raise argparse.ArgumentTypeError(
-        f"give faces, faces:MODEL ({', '.join(bb.FACES)}), text, objects or objects:KINDS")
+        f"give faces, faces:MODEL ({', '.join(bb.FACES)}), text, objects, objects:KINDS or "
+        "plates")
 
 
 def run(video: Path, label: str, options: list[str], where: str, out: Path):
@@ -79,8 +80,8 @@ def main(argv: list[str] | None = None) -> int:
                                 epilog=__doc__[__doc__.index("Usage:"):])
     p.add_argument("videos", type=Path, nargs="+")
     p.add_argument("--detect", type=detection, nargs="+", required=True, metavar="WHAT",
-                   help="faces, faces:MODEL, text, objects or objects:KINDS, as blurbox find's "
-                        "--faces, --text and --objects take them")
+                   help="faces, faces:MODEL, text, objects, objects:KINDS or plates, as "
+                        "blurbox find's --faces, --text, --objects and --plates take them")
     p.add_argument("--out", type=Path, default=Path("bench_detection"),
                    help="folder for the projects (default: bench_detection)")
     a = p.parse_args(argv)
@@ -94,8 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     rows = []
     for video in a.videos:
         for label, options, _ in a.detect:
-            (cpu, n_cpu), (gpu, n_gpu) = [run(video, label, options, where, a.out)
-                                          for where in places] + [(None, None)] * (2 - len(places))
+            where = places if label != "plates" else ["cpu"]  # plates: on the CPU only
+            (cpu, n_cpu), (gpu, n_gpu) = [run(video, label, options, w, a.out)
+                                          for w in where] + [(None, None)] * (2 - len(where))
             rows.append((video.name, label, cpu, gpu, n_cpu, n_gpu))
     print("\n".join(table(rows)))
     return 0

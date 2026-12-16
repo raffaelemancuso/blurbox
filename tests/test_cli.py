@@ -195,6 +195,47 @@ def test_find_objects_of_the_kinds_chosen_with_the_saved_choices_or_the_options(
     assert "no object" in capsys.readouterr().err.lower()
 
 
+def test_find_plates_on_the_cpu_with_the_saved_choices_or_the_options(video, asked, monkeypatch,
+                                                                     capsys):
+    used = []
+
+    def finder(name, score, gpu=False, say=None, kinds=()):
+        used.append((name, score, gpu))
+        return lambda bgr: [(100, 100, 40, 20)]
+    monkeypatch.setattr(bb, "face_finder", finder)
+    project = video.parent / "clip.blurbox"
+
+    def area():
+        [a] = bb.read_project(project)[1]
+        return a.mode, (a.x, a.y, a.w, a.h)
+    assert run("find", video, "--plates") == 0  # at first blur, 1.2 times, 0.4
+    assert used == [("tinylens", 0.4, False)] and asked == []
+    assert area() == ("blur", (96, 98, 48, 24))
+    # The choices AI > Plate detection saved, not Text detection's
+    bb.save_settings({**bb.load_settings(), "plate_effect": "black", "plate_box_size": 1.5,
+                      "plate_score": 0.3, "text_effect": "pixelate", "text_box_size": 2.0})
+    assert run("find", video, "--plates", "--force") == 0
+    assert used[-1] == ("tinylens", 0.3, False) and area() == ("black", (90, 95, 60, 30))
+    # The options
+    assert run("find", video, "--plates", "--box-size", "2", "--least-score", "0.5",
+               "--effect", "pixelate", "--force") == 0
+    assert used[-1] == ("tinylens", 0.5, False) and area() == ("pixelate", (80, 90, 80, 40))
+    capsys.readouterr()
+    assert run("find", video, "--plates", "--gpu", "--force") == 2  # on the CPU only
+    assert "CPU" in capsys.readouterr().err
+    assert run("find", video, "--plates", "--text", "--force") == 2  # one or the other
+    # The card encodes, if it can; the plates are found on the CPU all the same
+    monkeypatch.setattr(bb, "gpu_encoder", lambda family, pix: None)
+    assert run("render", video, "--plates", "--gpu") == 0
+    assert used[-1] == ("tinylens", 0.3, False)
+    assert (video.parent / "clip_covered.mp4").stat().st_size > 0
+    monkeypatch.setattr(bb, "face_finder", lambda name, score, **_: lambda bgr: [])
+    project.unlink()
+    capsys.readouterr()
+    assert run("find", video, "--plates") == 3 and not project.exists()
+    assert "no plate" in capsys.readouterr().err.lower()
+
+
 def test_bad_arguments_exit_2_before_asking(video, asked, monkeypatch):
     monkeypatch.chdir(video.parent)  # where a relative -o would land
     monkeypatch.setattr(bb, "face_finder", lambda *a: pytest.fail("looked for faces"))
@@ -401,7 +442,14 @@ def test_bench_detection_times_each_detection_on_the_cpu_and_the_card(video, tmp
     assert used == [("YuNet-n", False, ())]  # the face model AI > Face detection keeps
     assert capsys.readouterr().out.splitlines()[1].split()[-4:] == ["-", "-", "1", "-"]
     assert bd.table([("a.mp4", "text", 3.0, 1.5, 4, 4)])[1].split()[2:5] == ["3.0", "1.5", "2.0x"]
-    for bad in ("faces:foo", "text:people", "objects:cats", "plates"):
+    # Plate detection on the CPU only, the card or not
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
+    used.clear()
+    assert bd.main([str(video), "--detect", "plates", "--out", str(out)]) == 0
+    assert used == [("tinylens", False, ())]
+    row = capsys.readouterr().out.splitlines()[1].split()
+    assert row[1] == "plates" and row[3:] == ["-", "-", "1", "-"]
+    for bad in ("faces:foo", "text:people", "objects:cats", "plates:eu", "cars"):
         with pytest.raises(SystemExit) as e:
             bd.main([str(video), "--detect", bad, "--out", str(out)])
         assert e.value.code == 2

@@ -940,6 +940,46 @@ def test_object_detection_covers_the_kinds_ticked_with_its_own_choices(app, dial
     assert (s["face_effect"], s["text_effect"], s["text_gpu"]) == ("blur", "blur", False)
 
 
+def test_plate_detection_covers_the_plates_on_the_cpu_with_its_own_choices(app, dialogs,
+                                                                           monkeypatch):
+    names = []
+
+    def finder(name, score, gpu=False, say=None, kinds=()):
+        names.append((name, score, gpu))
+        return lambda bgr: [(10, 20, 40, 10)]
+    monkeypatch.setattr(bb, "face_finder", finder)
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
+    bar = app.root.nametowidget(app.root["menu"])
+    ai = app.root.nametowidget(bar.entrycget(
+        next(i for i in range(bar.index("end") + 1) if bar.entrycget(i, "label") == "AI"),
+        "menu"))
+    item = next(i for i in range(ai.index("end") + 1)
+                if ai.type(i) == "command" and ai.entrycget(i, "label") == "Plate detection…")
+
+    def window():
+        ai.invoke(item)
+        return next(c for c in app.root.winfo_children() if isinstance(c, bb.FaceWindow))
+    w = window()
+    assert w.title() == "Plate detection" and w.detector.get() == "tinylens"
+    assert (w.scale.get(), w.score.get(), w.mode.get()) == ("1.2", "0.4", bb.MODES["blur"])
+    assert w.gpu_box is None  # no Graphics card switch: it runs on the CPU only
+    w.mode.set(bb.MODES["black"])
+    w.scale.set("1.5")
+    w.score.set("0.3")
+    w._find()
+    end = time.time() + 20
+    while app.scan_cancel is not None and time.time() < end:
+        pump(app)
+    assert names == [("tinylens", 0.3, False)] and not w.winfo_exists()
+    a, = app.areas
+    assert a.mode == "black" and a.rect_at(1.0) == (0, 18, 60, 15)  # the plate times 1.5
+    w = window()  # starts from the choices of the last search for plates
+    assert (w.mode.get(), w.scale.get(), w.score.get()) == (bb.MODES["black"], "1.5", "0.3")
+    w.destroy()
+    s = bb.load_settings()  # Text detection's are its own
+    assert (s["text_effect"], s["text_box_size"], s["text_score"]) == ("blur", 1.2, 0.6)
+
+
 def tooltip_of(app, widget) -> str:
     """Hover `widget` and return the text of the tooltip that shows."""
     widget.event_generate("<Enter>")

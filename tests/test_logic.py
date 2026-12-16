@@ -983,6 +983,20 @@ def test_object_detection_finds_the_kinds_chosen_and_no_others(face_models, monk
     assert bb.face_finder(bb.OBJECT_MODEL, kinds=("vehicles", "screens"))(tos_frame()) == []
 
 
+def test_plate_detection_finds_each_plate_of_a_street(face_models, monkeypatch):
+    import numpy as np
+    use_config(monkeypatch, face_models)
+    # A street with three number plates, as BGR (tests/data/README.md)
+    street = np.ascontiguousarray(np.asarray(Image.open(DATA / "plates_street.jpg"))[:, :, ::-1])
+    found = sorted(bb.face_finder(bb.PLATE_MODEL)(street))
+    # The Danish plate in front, and two on cars down the street
+    plates = [(76, 222, 33, 20), (681, 200, 24, 13), (774, 434, 86, 77)]
+    assert len(found) == len(plates)
+    for a, b in zip(found, plates):
+        assert near(a, b, 4), (a, b)
+    assert len(bb.face_finder(bb.PLATE_MODEL, 0.8)(street)) == 1  # only the one in front so sure
+
+
 @pytest.mark.parametrize("name", [*bb.FACE_MODELS, bb.TEXT_MODEL, bb.OBJECT_MODEL])
 def test_on_the_graphics_card_a_model_finds_what_it_finds_with_opencv(
         name, face_models, monkeypatch):
