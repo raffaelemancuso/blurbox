@@ -1,11 +1,12 @@
 # <img src="https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/logo.png" alt="" width="48" height="48"> blurbox
 
 A small desktop tool to hide parts of a video, such as faces, number plates
-or personal data. Detectors that run on your PC find faces, text, objects or
-number plates ([Detection on this PC](#detection-on-this-pc)): they are
-fast and free, and no frame leaves your PC. A vision model finds anything
-you describe ([LLM search](#llm-search)), or you draw the rectangles
-yourself. Each area gets a black box, a blur or pixelation,
+or personal data. You draw the rectangles yourself
+([Drawing areas by hand](#drawing-areas-by-hand)), or detectors that run on
+your PC find faces, text, objects or number plates
+([Local autodetection](#local-autodetection)): they are fast and free, and
+no frame leaves your PC. A vision model finds anything you describe
+([LLM search](#llm-search)). Each area gets a black box, a blur or pixelation,
 all the time or only during chosen time ranges. blurbox is a GUI around
 ffmpeg for Windows and Linux, as a [ready-made program](#download) or a
 Python package, with a [command line](#command-line) too.
@@ -104,7 +105,18 @@ reinstalling uv or moving the folder.
 
 Help → Keyboard shortcuts lists every key.
 
-## Detection on this PC
+## Drawing areas by hand
+
+![blurbox with the mouse drawing three areas on a train departure board, a black box on a phone number, a pixelated face on a poster and the blurred train numbers, then playing the clip with them](https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/drawing_areas.gif)
+
+*Three areas drawn with the mouse: for each, pick the effect and drag on the
+frame; "New area" starts the next one. With no time ranges, each area covers
+its place for the whole clip, and the camera does not move, so the letters
+flip under the blur. Clip from
+[Trenton Transit Center Solari board video July 2026](https://commons.wikimedia.org/wiki/File:Trenton_Transit_Center_Solari_board_video_July_2026.webm)
+by 4300streetcar, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
+
+## Local autodetection
 
 ![blurbox finding the faces of two actors on a bridge with AI → Face detection, then playing the clip with both faces blurred as they move](https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/face_detection.gif)
 
@@ -247,10 +259,10 @@ The same work without the window, for scripts or a folder of videos:
 blurbox find video.mp4 --look-for faces       # LLM search, writes video.blurbox
 blurbox render video.blurbox                  # writes video_covered.mp4
 blurbox render video.mp4 --look-for number-plates -o out.mp4   # both in one go
-blurbox render video.mp4 --faces              # Face detection on this PC
-blurbox render video.mp4 --text               # Text detection on this PC
-blurbox render video.mp4 --objects person,car,cell_phone   # Object detection on this PC
-blurbox render video.mp4 --plates             # Plate detection on this PC
+blurbox render video.mp4 --faces              # Face detection (local autodetection)
+blurbox render video.mp4 --text               # Text detection (local autodetection)
+blurbox render video.mp4 --objects person,car,cell_phone   # Object detection (local autodetection)
+blurbox render video.mp4 --plates             # Plate detection (local autodetection)
 ```
 
 `find` writes a project, which `render` renders and the window opens, so
@@ -262,7 +274,7 @@ value from the window's settings.
   or at one frame only (`--at TIME`, as `75.5` or `1:15.5`), with the model
   of `--provider`, `--url`, `--model` and `--key`.
 - `--faces [yunet-n|yunet|yolo]`, `--text`, `--objects KINDS` or
-  `--plates`: detection on this PC, at every frame. `--objects` takes COCO
+  `--plates`: [local autodetection](#local-autodetection), at every frame. `--objects` takes COCO
   names joined by commas, with `_` or a space inside a name (`cell_phone`,
   `"cell phone"`), and the groups `people`, `vehicles` and `screens`. Put
   `--faces` after the video, since `--faces video.mp4` takes the video for
@@ -322,11 +334,14 @@ uv run pytest      # the test suite, about a minute and a half
 - `tools/make_screenshot.py` retakes `docs/screenshot.png` on a hidden
   desktop, and with `--dialogs DIR` the main windows; retake it whenever the
   interface changes.
-- `tools/make_detection_gif.py --detect faces|text|objects:KINDS|plates`
-  remakes the demo GIFs above from their clips (its docstring says how to
-  cut them).
-- `tools/remake_docs.py` runs both for the screenshot and the four GIFs, in
-  about 8 minutes, and says which files changed (`--only` for some of them).
+- `tools/make_drawing_gif.py` remakes `docs/drawing_areas.gif`, the areas
+  drawn by hand, and `tools/make_detection_gif.py
+  --detect faces|text|objects:KINDS|plates` the four GIFs of local
+  autodetection, from their clips (the docstring of make_detection_gif.py
+  says how to cut them).
+- `tools/remake_docs.py` runs them all for the screenshot and the five GIFs,
+  in about 9 minutes, and says which files changed (`--only` for some of
+  them).
 
 The tests are in `tests/`: `test_logic.py` (no ffmpeg), `test_media.py`
 (small videos made with ffmpeg), `test_app.py` (the window, through real Tk

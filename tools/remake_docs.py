@@ -1,12 +1,13 @@
 """Retake the README's pictures after a change to the interface:
-docs/screenshot.png (tools/make_screenshot.py) and the four demo GIFs of
-the detections (tools/make_detection_gif.py), one after the other. Each
-tool draws on a hidden desktop, so no window shows. About 8 minutes on a
-laptop; Windows only, as the two tools are. At the end it says which files
-changed, to look at before committing them, and which tools failed.
+docs/screenshot.png (tools/make_screenshot.py), the demo GIF of areas
+drawn by hand (tools/make_drawing_gif.py) and the four of the detections
+(tools/make_detection_gif.py), one after the other. Each tool draws on a
+hidden desktop, so no window shows. About 9 minutes on a laptop; Windows
+only, as the three tools are. At the end it says which files changed, to
+look at before committing them, and which tools failed.
 
 Usage:
-    uv run python tools/remake_docs.py [--only screenshot faces text objects plates]
+    uv run python tools/remake_docs.py [--only screenshot drawing faces text objects plates]
 """
 
 import argparse
@@ -21,6 +22,7 @@ GIF = "tools/make_detection_gif.py"
 # Each step: the tool and its arguments, the file it writes, its time limit in seconds
 STEPS = {
     "screenshot": (["tools/make_screenshot.py"], "docs/screenshot.png", 300),
+    "drawing": (["tools/make_drawing_gif.py"], "docs/drawing_areas.gif", 300),
     "faces": ([GIF, "--detect", "faces"], "docs/face_detection.gif", 600),
     "text": ([GIF, "--detect", "text"], "docs/text_detection.gif", 600),
     "objects": ([GIF, "--detect", "objects:people,vehicles"], "docs/object_detection.gif", 600),

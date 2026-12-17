@@ -125,7 +125,12 @@ def main(argv=None):
     frames += [(img, 0.25) for img in shots[::step]]
     pump(root, 1)
     frames.append((capture(root), 1.5))
+    play(root, app, start, frames)
+    write_gif(frames, out)
 
+
+def play(root: tk.Tk, app, start: float, frames: list, seconds: float = 6):
+    """Add to `frames` the clip played from `start` for `seconds`, then close blurbox."""
     print("playing…", flush=True)
     # Only the effect, as the render will look: no selection, numbers or outlines
     app.select_area(None)
@@ -135,7 +140,7 @@ def main(argv=None):
     pump(root, 1)
     app.toggle_play()
     t0 = time.time()
-    while time.time() - t0 < 6:
+    while time.time() - t0 < seconds:
         shot_at = time.time()
         frames.append((capture(root), 0.1))
         pump(root, max(0.0, 0.1 - (time.time() - shot_at)))
@@ -143,6 +148,9 @@ def main(argv=None):
     app.saved = app._snapshot()  # nothing to save on close
     app.close()
 
+
+def write_gif(frames: list[tuple[Image.Image, float]], out: Path):
+    """Write `frames`, (image, seconds shown), as a looping GIF WIDTH px wide."""
     with tempfile.TemporaryDirectory() as tmp:
         lines = []
         for i, (img, seconds) in enumerate(frames):
