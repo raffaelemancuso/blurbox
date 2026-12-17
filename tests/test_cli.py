@@ -523,8 +523,8 @@ def test_remake_docs_runs_each_tool_and_says_what_changed(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert "[2/3] faces" in out and "Changed: docs/face_detection.gif" in out
     assert "Failed: text" in out
-    # All five by default, in order
+    # All six by default, in order
     ran.clear()
     assert rd.main([]) == 1
-    assert [r[-1] for r in ran] == ["tools/make_screenshot.py", "faces", "text",
-                                    "objects:people,vehicles", "plates"]
+    assert [r[-1] for r in ran] == ["tools/make_screenshot.py", "tools/make_drawing_gif.py",
+                                    "faces", "text", "objects:people,vehicles", "plates"]
