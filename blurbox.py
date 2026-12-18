@@ -85,6 +85,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import av
+import cv2
 import darkdetect
 import numpy as np
 import ttkbootstrap as tb
@@ -220,7 +221,7 @@ VIDEO_TYPES = [
 PROJECT_SUFFIXES = (".blurbox", ".json")
 PROJECT_TYPES = [("Blurbox project", "*.blurbox *.json"), ("All files", "*.*")]
 OUTPUT_TYPES = [("MP4", "*.mp4"), ("Matroska", "*.mkv"), ("QuickTime", "*.mov"), ("WebM", "*.webm")]
-MODES = {"black": "Black box", "blur": "Blur", "pixelate": "Pixelate"}
+MODES = {"none": "None", "black": "Black box", "blur": "Blur", "pixelate": "Pixelate"}
 
 # What each output container can hold without conversion (None = anything)
 AUDIO_OK = {
@@ -701,6 +702,8 @@ def shell_command(cmd: list[str], windows: bool = sys.platform == "win32") -> st
 def effect_chain(mode: str, w: int, h: int, strength: int, full_range: bool) -> list[tuple[str, str]]:
     """ffmpeg filters (name, args) turning a w×h picture into its covered version.
     All of them work at any bit depth, so 10-bit video stays 10-bit."""
+    if mode == "none":
+        return []
     if mode == "black":
         # lutyuv's minval is limited-range black at any bit depth
         y = "0" if full_range else "minval"
@@ -714,8 +717,8 @@ def effect_chain(mode: str, w: int, h: int, strength: int, full_range: bool) -> 
 
 
 Item = tuple["Area", tuple[int, int, int, int]]  # an area and its rectangle in the frame
-# Black last, so it wins where areas overlap
-EFFECT_ORDER = {"blur": 0, "pixelate": 1, "black": 2}
+# Black last, so it wins where areas overlap; None first, it changes nothing
+EFFECT_ORDER = {"none": -1, "blur": 0, "pixelate": 1, "black": 2}
 
 
 def effect_groups(items: list[Item]) -> list[tuple[tuple[str, int], list[Item]]]:
@@ -736,9 +739,10 @@ def apply_effects(img: Image.Image, items: list[Item]) -> Image.Image:
     areas. Blur and pixelate run the render's own ffmpeg filters in-process."""
     out = img.convert("RGB")
     for (mode, strength), members in effect_groups(items):
-        if mode == "black":
-            for _, (x, y, w, h) in members:
-                out.paste((0, 0, 0), (x, y, x + w, y + h))
+        if mode in ("black", "none"):
+            if mode == "black":
+                for _, (x, y, w, h) in members:
+                    out.paste((0, 0, 0), (x, y, x + w, y + h))
             continue
         frame = av.VideoFrame.from_image(out).reformat(format="yuv420p")
         frame.pts = 0
@@ -1139,6 +1143,8 @@ SETTINGS_DEFAULTS = {"gpu": False, "numbers": True, "outlines": True, "merge_sam
                      # AI > Face detection's choices; "face_scores": model -> least score
                      "face_model": "YuNet-n", "face_effect": "blur", "face_box_size": 1.2,
                      "face_scores": {}, "face_gpu": False,
+                     # Faces whose identity must not be covered: folder of reference photos
+                     "face_ref_dir": "",
                      # AI > Text detection's
                      "text_effect": "blur", "text_box_size": 1.2, "text_score": 0.6,
                      "text_gpu": False,
@@ -1683,6 +1689,16 @@ FACE_MODELS = {
                       "yolov9t-face-lindevs.onnx"),
                      "7766f85cecd7045a1b64cf3a89d94819c62cc5ff24b782b86bb0dec4f9e31964"),
 }
+# SFace (BSD-3-Clause): turns a YuNet-found face into a 128-D embedding, so a
+# face can be told "do not cover this person" by identity, not just by area ID.
+SFACE_MODEL = "face_recognition_sface"
+SFACE_MODELS = {
+    SFACE_MODEL: ("face_recognition_sface_2021dec.onnx",
+                  ("https://github.com/opencv/opencv_zoo/raw/main/"
+                   "models/face_recognition_sface/face_recognition_sface_2021dec.onnx"),
+                  "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
+}
+SFACE_COSINE = 0.40  # cosine match at or above this: same person -> do not cover
 FACE_RATE = 30  # frames looked at a second, at most
 FACE_PX = 1920  # longest side a frame is looked at with: a 4K frame at 1080p
 # The least score of a face (0 to 1) of each model, unless changed in the
@@ -1780,7 +1796,8 @@ def face_model(name: str) -> Path:
     """The file of face model `name`, or of the text, object or plate model:
     the copy kept in the settings folder, downloaded the first time and
     checked against its SHA-256."""
-    file, url, sha = {**FACE_MODELS, **TEXT_MODELS, **OBJECT_MODELS, **PLATE_MODELS}[name]
+    file, url, sha = {**FACE_MODELS, **SFACE_MODELS, **TEXT_MODELS, **OBJECT_MODELS,
+                      **PLATE_MODELS}[name]
     path = config_dir() / "models" / file
     if path.exists():
         return path
@@ -2093,10 +2110,78 @@ def detected_boxes(detect, bgr: np.ndarray, scale: float, width: int, height: in
                           round(w * scale), round(h * scale)).clipped(width, height))]
 
 
+def _box_overlaps_any(box: tuple[int, int, int, int],
+                      rects: tuple[tuple[int, int, int, int], ...]) -> bool:
+    """True if `box` overlaps any rectangle in `rects` (x, y, w, h)."""
+    bx, by, bw, bh = box
+    for rx, ry, rw, rh in rects:
+        if bx < rx + rw and bx + bw > rx and by < ry + rh and by + bh > ry:
+            return True
+    return False
+
+
+def _enroll_ref_faces(ref_dir: str, recognizer, detect, say=lambda note: None
+                      ) -> list[np.ndarray]:
+    """Embed every face found in the reference photos: the people not to cover."""
+    import cv2
+    embs: list[np.ndarray] = []
+    path = Path(ref_dir)
+    if not path.is_dir():
+        say(f"Reference folder not found: {ref_dir}")
+        return embs
+    files = sorted(p for p in path.iterdir()
+                   if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp"))
+    for f in files:
+        bgr = cv2.imread(str(f))
+        if bgr is None:
+            continue
+        boxes = detect(bgr)
+        if not boxes:
+            say(f"No face in reference photo {f.name}")
+            continue
+        # Use the largest face in the reference photo
+        x, y, w, h = max(boxes, key=lambda b: b[2] * b[3])
+        roi = bgr[y:y + h, x:x + w]
+        if roi.size == 0:
+            continue
+        roi = cv2.resize(roi, (112, 112), interpolation=cv2.INTER_AREA)
+        emb = recognizer.feature(roi).reshape(-1)
+        embs.append(emb)
+    say(f"Enrolled {len(embs)} reference face{'s' * (len(embs) != 1)} from {ref_dir}")
+    return embs
+
+
+def _is_ref_face(box: tuple[int, int, int, int], bgr: np.ndarray, recognizer,
+                 ref_embs: list[np.ndarray]) -> bool:
+    """True if the detected face at `box` matches a reference embedding."""
+    if recognizer is None or not ref_embs:
+        return False
+    import cv2
+    x, y, w, h = box
+    if w <= 0 or h <= 0:
+        return False
+    roi = bgr[y:y + h, x:x + w]
+    if roi.size == 0:
+        return False
+    roi = cv2.resize(roi, (112, 112), interpolation=cv2.INTER_AREA)
+    emb = recognizer.feature(roi).reshape(-1)
+    for ref in ref_embs:
+        if recognizer.match(ref, emb, cv2.FaceRecognizerSF_FR_COSINE) >= SFACE_COSINE:
+            return True
+    return False
+
+
+def _sface_recognizer(sface_path: str):
+    """The SFace recognizer, lazily created once: OpenCV's C extension is
+    monkeypatch-friendly through this seam."""
+    return cv2.FaceRecognizerSF_create(sface_path, "")
+
+
 def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Event, progress,
                found=None, scale: float = FACE_SCALE, score: float | None = None,
-               gpu: bool = False, say=lambda note: None, kinds: tuple[str, ...] = ("person",)
-               ) -> list[tuple[Rect, tuple[float, float], list]]:
+               gpu: bool = False, say=lambda note: None, kinds: tuple[str, ...] = ("person",),
+               excluded_rects: tuple[tuple[int, int, int, int], ...] = (),
+               ref_dir: str = "") -> list[tuple[Rect, tuple[float, float], list]]:
     """Look for faces of at least `score` (face_finder) with face model
     `name` at every frame, up to FACE_RATE a second, each made `scale` times
     as large around its center, and turn
@@ -2104,8 +2189,22 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
     unseen for up to FACE_PATIENCE s stays one area, followed across the gap
     by how it looked (track_keys). Returns nothing once `cancel` is set;
     `progress` gets the percentage done, and `found`, if given, the time and
-    faces of each frame. `gpu`, `say` and `kinds` as in face_finder."""
+    faces of each frame. `gpu`, `say` and `kinds` as in face_finder.
+    Boxes overlapping a rectangle in `excluded_rects` are skipped.
+    With `ref_dir`, faces whose identity matches a photo in that folder
+    (SFace embedding cosine >= SFACE_COSINE) are not covered either."""
     detect = face_finder(name, score, gpu=gpu, say=say, kinds=kinds)
+    # Reference faces that must not be covered, enrolled by identity (SFace)
+    ref_embs: list[np.ndarray] = []
+    recognizer = None
+    if ref_dir:
+        try:
+            recognizer = _sface_recognizer(str(face_model(SFACE_MODEL)))
+        except Exception as e:  # model missing or unusable: skip identity exclusion
+            say(f"SFace not available ({e}): covering all detected faces")
+            recognizer = None
+        if recognizer is not None:
+            ref_embs = _enroll_ref_faces(ref_dir, recognizer, detect, say)
     step = face_step(info.fps)
     times = scan_times(info.duration, step)
     samples = []
@@ -2120,6 +2219,8 @@ def find_faces(video: Path, info: "VideoInfo", name: str, cancel: threading.Even
             if samples and got[1] <= samples[-1][0]:  # a dropped frame: the same one again
                 continue
             boxes = detected_boxes(detect, got[0], scale, info.width, info.height)
+            boxes = [b for b in boxes if not _box_overlaps_any(b, excluded_rects)]
+            boxes = [b for b in boxes if not _is_ref_face(b, got[0], recognizer, ref_embs)]
             samples.append((got[1], boxes))
             if found:
                 found(got[1], boxes)
@@ -3075,6 +3176,8 @@ class FaceWindow(Dialog):
         self.scores = {n: str(v) for n, v in scores.items()}
         self.score = tk.StringVar(value=self.scores[self.detector.get()])
         self.shown = self.detector.get()
+        # Area IDs to exclude from face detection (comma separated)
+        self.exclude_ids = tk.StringVar(value="")
         self.detector.trace_add("write", lambda *_: self._model_chosen())
         self.choice_texts = {} if what != "faces" else {
             "YuNet-n": "YuNet-n (recommended): fast, finds faces from tiny to close-up",
@@ -3154,6 +3257,19 @@ class FaceWindow(Dialog):
                 if runtime else "On the graphics card: install blurbox[gpu] to use it",
                 state="normal" if runtime else "disabled")
             row("Graphics card", self.gpu_box, sticky="w")
+        if what == "faces":
+            excl = tb.Frame(body)
+            tb.Entry(excl, textvariable=self.exclude_ids, width=30).pack(side="left", fill="x", expand=True)
+            tb.Label(excl, text="  area IDs to exclude, comma separated").pack(side="left", padx=(6, 0))
+            row(None, excl, sticky="w", padx=(0, 0))
+            ref = tb.Frame(body)
+            self.ref_dir = tk.StringVar(value=load_settings().get("face_ref_dir", ""))
+            tb.Entry(ref, textvariable=self.ref_dir, width=30).pack(side="left", fill="x", expand=True)
+            tb.Button(ref, text="Browse…", bootstyle="secondary-outline",
+                      command=self._browse_ref_dir).pack(side="left", padx=(6, 0))
+            tb.Label(ref, text="  faces not to cover: photos of that person (reference)").pack(
+                side="left", padx=(6, 0))
+            row(None, ref, sticky="w", padx=(0, 0))
         row(None, tb.Label(body, text="It looks at every frame, up to 30 a second, on this PC: "
                                       "no frame is sent anywhere. The first time, the model is "
                                       "downloaded: " + {
@@ -3205,9 +3321,10 @@ class FaceWindow(Dialog):
                                 + (f"Covers {len(kinds)}: {', '.join(kinds)}" if kinds
                                    else "None chosen yet."))
 
-    def _choices(self) -> tuple[str, str, float, float, bool, tuple[str, ...]] | None:
+    def _choices(self) -> tuple[str, str, float, float, bool, tuple[str, ...], tuple[int, ...]] | None:
         """The choices made, checked and remembered: (model, effect, box size,
-        least score, graphics card, kinds of object); None after an error."""
+        least score, graphics card, kinds of object, excluded area IDs);
+        None after an error."""
         kinds = self._chosen_kinds() if self.kinds is not None else ()
         if self.kinds is not None and not kinds:
             messagebox.showerror(self.title(), "Choose at least one kind of object to cover.")
@@ -3228,8 +3345,10 @@ class FaceWindow(Dialog):
                                  "The least score must be a number between 0 and 1.")
             return None
         name, mode = self.detector.get(), next(k for k, v in MODES.items()
-                                               if v == self.mode.get())
+                                              if v == self.mode.get())
         s = load_settings()
+        excl = ()
+        ref_dir = None
         if self.what == "text":
             save_settings({**s, "text_effect": mode, "text_box_size": scale, "text_score": score,
                            "text_gpu": self.gpu.get()})
@@ -3241,16 +3360,27 @@ class FaceWindow(Dialog):
             save_settings({**s, "plate_effect": mode, "plate_box_size": scale,
                            "plate_score": score})
         else:
+            # Remember which area IDs to exclude from face detection
+            excl = tuple(int(v) for v in self.exclude_ids.get().replace(",", " ").split()
+                         if v.strip().isdigit())
+            # Remember the folder of reference faces that must not be covered
+            ref_dir = self.ref_dir.get().strip()
             save_settings({**s, "face_model": name, "face_effect": mode, "face_box_size": scale,
                            "face_scores": {**s["face_scores"], name: score},
-                           "face_gpu": self.gpu.get()})
-        return name, mode, scale, score, self.gpu.get(), kinds
+                           "face_gpu": self.gpu.get(), "face_ref_dir": ref_dir})
+        return name, mode, scale, score, self.gpu.get(), kinds, excl, ref_dir
+
+    def _browse_ref_dir(self):
+        from tkinter import filedialog
+        d = filedialog.askdirectory(title="Choose the folder of reference faces")
+        if d:
+            self.ref_dir.set(d)
 
     def _find(self):
         if got := self._choices():
-            name, mode, scale, score, gpu, kinds = got
+            name, mode, scale, score, gpu, kinds, excl, ref_dir = got
             self.destroy()
-            self.app.start_faces(name, mode, scale, score, gpu, self.what, kinds)
+            self.app.start_faces(name, mode, scale, score, gpu, self.what, kinds, excl, ref_dir)
 
     def _try(self):
         """Find in this frame: look in the frame on screen only, in the
@@ -3261,7 +3391,7 @@ class FaceWindow(Dialog):
         got = self._choices()
         if not got or app.frame is None or app._refuse_while_working():
             return
-        name, mode, scale, score, gpu, kinds = got
+        name, mode, scale, score, gpu, kinds, excl, ref_dir = got
         self.tries += 1
         n, t, frame, (w, h) = self.tries, app._now(), app.frame, (app.info.width, app.info.height)
         self.found = None
@@ -3274,6 +3404,14 @@ class FaceWindow(Dialog):
                 bgr = np.ascontiguousarray(np.asarray(frame.convert("RGB"))[:, :, ::-1])
                 result = detected_boxes(face_finder(name, score, gpu=gpu, say=notes.append,
                                                     kinds=kinds), bgr, scale, w, h)
+                # Skip boxes overlapping areas the user asked to exclude
+                if excl:
+                    excluded = []
+                    for i, a in enumerate(app.areas):
+                        if i + 1 in excl:
+                            excluded.append(a.rect_at(t))
+                    result = [b for b in result
+                              if not _box_overlaps_any(b, tuple(excluded))]
             except Exception as e:  # shown in the window
                 result = e
             app.events.put(("call", lambda: self._tried(n, t, mode, result, notes)))
@@ -3565,6 +3703,7 @@ class App:
         status = tb.Frame(r, padding=(10, 4))
         status.pack(side="bottom", fill="x")
         tb.Label(status, textvariable=self.status).pack(side="left", fill="x", expand=True)
+        tb.Label(status, text="© 2026 blurbox", bootstyle="secondary").pack(side="right", padx=(10, 0))
         self.file_label = tb.Label(status, text="", bootstyle="secondary")
         self.file_label.pack(side="right")
         # Shown only while rendering (see _set_busy)
@@ -3707,9 +3846,11 @@ class App:
         tb.Label(sec, text="Effect").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=(10, 3))
         eff = tb.Frame(sec)
         eff.grid(row=2, column=1, sticky="w", pady=(10, 3))
-        icons = {"black": "square-fill", "blur": "droplet-half", "pixelate": "grid-3x3-gap-fill"}
+        icons = {"none": "ban", "black": "square-fill", "blur": "droplet-half",
+                 "pixelate": "grid-3x3-gap-fill"}
         for value, label in MODES.items():
-            tb.Radiobutton(eff, text=label, value=value, variable=self.mode, icon=icons[value],
+            tb.Radiobutton(eff, text=label, value=value, variable=self.mode,
+                           icon=icons.get(value),
                            bootstyle="primary-outline-toolbutton").pack(side="left")
         self.strength_label = tb.Label(sec, text="")
         self.strength_label.grid(row=3, column=0, sticky="w", padx=(0, 10), **pad)
@@ -3864,8 +4005,8 @@ class App:
     def _mode_changed(self):
         mode = self.mode.get()
         self.strength_label.config(text={"black": "", "blur": "Blur strength",
-                                         "pixelate": "Block size (px)"}[mode])
-        self.strength_box.config(state="disabled" if mode == "black" else "normal")
+                                         "pixelate": "Block size (px)", "none": ""}[mode])
+        self.strength_box.config(state="disabled" if mode in ("black", "none") else "normal")
 
     # Video and frames -----------------------------------------------------
 
@@ -4230,6 +4371,18 @@ class App:
             # what Find in this frame found (its window says when Outlines hides it)
             self.canvas.create_rectangle(*c, outline="black", width=4, tags=("rect", "scanbox"))
             self.canvas.create_rectangle(*c, outline="#30d0ff", width=2, tags=("rect", "scanbox"))
+            # Icon: a small crossed circle at the centre of each dummy box,
+            # so it reads "candidate face, not yet an area" at a glance
+            cx, cy = (c[0] + c[2]) / 2, (c[1] + c[3]) / 2
+            r = min(c[2] - c[0], c[3] - c[1]) * 0.22
+            if r >= 3:
+                self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                        fill="#30d0ff", outline="black", width=1,
+                                        tags=("rect", "scanbox"))
+                self.canvas.create_line(cx - r * 0.7, cy - r * 0.7, cx + r * 0.7, cy + r * 0.7,
+                                        fill="black", width=2, tags=("rect", "scanbox"))
+                self.canvas.create_line(cx - r * 0.7, cy + r * 0.7, cx + r * 0.7, cy - r * 0.7,
+                                        fill="black", width=2, tags=("rect", "scanbox"))
 
     def _draw_number(self, c: list[float], text: str, color: str):
         """An area's number at the top left of its outline, on a black tag."""
@@ -5019,16 +5172,33 @@ class App:
 
     def start_faces(self, name: str, mode: str, scale: float = FACE_SCALE,
                     score: float | None = None, gpu: bool = False, what: str = "faces",
-                    kinds: tuple[str, ...] = ("person",)):
+                    kinds: tuple[str, ...] = ("person",),
+                    excl: tuple[int, ...] = (), ref_dir: str = ""):
         """Look for faces of at least `score` with face model `name` at every
         frame, or for text with TEXT_MODEL, for objects of `kinds` with
         OBJECT_MODEL, for plates with PLATE_MODEL, each box made `scale` times
-        as large, on the graphics card if `gpu`, as start_scan."""
+        as large, on the graphics card if `gpu`, as start_scan.
+        Areas whose IDs are in `excl` are not covered by new detection boxes.
+        With `ref_dir`, faces whose identity matches a photo in that folder
+        (SFace embedding cosine >= SFACE_COSINE) are not covered either."""
         step = face_step(self.info.fps)
+        # Rects of the areas the user asked to exclude: detection boxes
+        # overlapping them are skipped. Use every key of each excluded area so
+        # that moving areas stay excluded across the whole video, not just at
+        # the current playhead position.
+        excluded = []
+        for i, a in enumerate(self.areas):
+            if i + 1 in excl:
+                if a.keys:
+                    excluded.extend(k[1:] for k in a.keys)
+                else:
+                    excluded.append(a.rect_at(self._now()))
+        excluded = tuple(excluded)
         self._start_job(f"Looking for {what} with {name}{' on the graphics card' * gpu}…",
                         step, mode, lambda cancel, progress, found: find_faces(
                             self.video, self.info, name, cancel, progress, found, scale,
-                            score, gpu, lambda note: self.scan_notes.append(note), kinds))
+                            score, gpu, lambda note: self.scan_notes.append(note), kinds,
+                            excluded_rects=excluded, ref_dir=ref_dir))
 
     def _start_job(self, text: str, step: float | None, mode: str, job):
         """Run `job(cancel, progress, found)` in a thread: an AI scan, whose
