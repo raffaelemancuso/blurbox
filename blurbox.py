@@ -5192,7 +5192,10 @@ class App:
                 if a.keys:
                     excluded.extend(k[1:] for k in a.keys)
                 else:
-                    excluded.append(a.rect_at(self._now()))
+                    # Still area: its rect is fixed, use it directly so the
+                    # exclusion holds for the whole video regardless of the
+                    # current playhead position.
+                    excluded.append((a.x, a.y, a.w, a.h))
         excluded = tuple(excluded)
         self._start_job(f"Looking for {what} with {name}{' on the graphics card' * gpu}…",
                         step, mode, lambda cancel, progress, found: find_faces(
