@@ -2,10 +2,15 @@
 
 What changed in each version. On a release, the version's section becomes the notes of its GitHub release (`.github/workflows/publish.yml`): add the changes under "Unreleased" as they are made, and rename that heading to `## X.Y.Z (YYYY-MM-DD)` before tagging. One line per paragraph or bullet, since GitHub shows every line break of a release's notes. Versions before 0.4.0 are described in their [GitHub releases](https://github.com/raffaelemancuso/blurbox/releases).
 
-## Unreleased
+## 0.7.2 (2027-01-01)
+
+`uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.
+
+Instructions for Macs with an Apple chip, and commands that install the right version for detection on the graphics card.
 
 **New**
-- Instructions to install blurbox on a Mac with an Apple chip, where its tests now run too
+- Instructions to install blurbox [on a Mac](https://github.com/raffaelemancuso/blurbox#on-a-mac) with an Apple chip, where its tests now run too
+- On a Mac, blurbox says that detection runs on the CPU, instead of asking you to install `blurbox[gpu]`, which has nothing for Macs
 
 **Fixed**
 - The commands for detection on the graphics card, `uv tool install -p 3.14 "blurbox[gpu]"` and the shortcut made with `-Gpu`, ask for Python 3.14: the libraries they need do not support 3.15 yet, and uv chose the old blurbox 0.5.0 instead
