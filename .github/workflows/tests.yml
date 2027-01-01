@@ -2,6 +2,7 @@ name: tests
 
 on:
   push:
+    branches: ["**"]  # not the tags: publish.yml runs the tests for them
   pull_request:
   workflow_call:
 
