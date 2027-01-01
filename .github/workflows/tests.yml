@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]  # macOS on Apple chips
         python: ["3.12", "3.14"]
     runs-on: ${{ matrix.os }}
     env:
@@ -39,10 +39,13 @@ jobs:
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      - name: ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
       - run: ffmpeg -hide_banner -version
       - name: Tests (Linux, on the virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run -a uv run pytest
-      - name: Tests (Windows)
-        if: runner.os == 'Windows'
+      - name: Tests (Windows, macOS)
+        if: runner.os != 'Linux'
         run: uv run pytest

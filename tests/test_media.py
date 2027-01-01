@@ -323,12 +323,13 @@ def test_render_with_hundreds_of_areas_is_fast_and_takes_a_graph_longer_than_a_c
     assert time.monotonic() - start < 20
     # A few hundred areas make a filtergraph longer than Windows takes on a
     # command line (32767 characters): ffmpeg then reads it from a file. The
-    # graph is lengthened with null filters, which cost nothing to run
+    # graph is lengthened with null filters, which cost nothing to run, with long
+    # names: thousands of filters with short ones crash ffmpeg on macOS
     out = tmp_path / "long_graph.mp4"
     cmd, _ = bb.render_command(src, info, [Area(10, 10, 40, 40, "blur", 3)], out, 18)
     i = cmd.index("-filter_complex")
     assert cmd[i + 1].count("[v]") == 1
-    cmd[i + 1] = cmd[i + 1].replace("[v]", ",null" * 7000 + "[v]")
+    cmd[i + 1] = cmd[i + 1].replace("[v]", f",null@{'x' * 500}" * 70 + "[v]")
     assert len(subprocess.list2cmdline(cmd)) > 32767
     rc, msg = bb.run_ffmpeg(cmd, info.duration, lambda pct: None)
     assert rc == 0, msg

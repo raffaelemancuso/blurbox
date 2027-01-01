@@ -1,9 +1,9 @@
 # <img src="https://raw.githubusercontent.com/raffaelemancuso/blurbox/master/docs/logo.png" alt="" width="48" height="48"> blurbox
 
 blurbox hides parts of a video, such as faces, number plates or personal
-data, under a blur, pixelation or a black box. It runs on Windows and Linux,
-with a window or from the [command line](#command-line), and uses ffmpeg to
-write the video.
+data, under a blur, pixelation or a black box. It runs on Windows, on Linux and
+on Macs with an Apple chip, with a window or from the
+[command line](#command-line), and uses ffmpeg to write the video.
 
 You say what to hide by creating areas, in any of three ways:
 
@@ -27,6 +27,7 @@ Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 - [Installing](#installing)
   - [Download](#download)
   - [With Python](#with-python)
+  - [On a Mac](#on-a-mac)
   - [From source](#from-source)
   - [Requirements](#requirements)
 - [Using it](#using-it)
@@ -92,6 +93,24 @@ blurbox [video | project.blurbox]
 See the [requirements](#requirements) first. On Windows the `blurbox` command
 starts without a console window.
 
+### On a Mac
+
+There is no ready-made program for Macs, but two commands in the Terminal
+install blurbox on one with an Apple chip (M1 or later) and macOS 15 or later.
+They need [Homebrew](https://brew.sh):
+
+```sh
+brew install ffmpeg uv
+uv tool install --managed-python blurbox
+```
+
+Then `blurbox` opens the window. If the Terminal does not find it, run
+`uv tool update-shell` and open a new Terminal. Keyboard shortcuts use Ctrl,
+not Cmd.
+
+Every change is tested on a Mac automatically, but not by hand: please
+[report](https://github.com/raffaelemancuso/blurbox/issues) what does not work.
+
 ### From source
 
 ```sh
@@ -122,7 +141,8 @@ need:
 - **Python** 3.12 or newer.
 - **ffmpeg and ffprobe** 9 or later on `PATH`. blurbox follows the latest
   ffmpeg release, and refuses to render with one older than 9.
-- **Tk**: included with Python on Windows; on Linux, `pacman -S tk` (Arch) or
+- **Tk**: included with Python on Windows, and with the Python that the
+  commands for a [Mac](#on-a-mac) install; on Linux, `pacman -S tk` (Arch) or
   `apt install python3-tk` (Debian/Ubuntu).
 
 Only [LLM search](#llm-search) also needs a vision model, run on your PC by

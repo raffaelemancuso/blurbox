@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import tkinter as tk
+import _tkinter
 
 import pytest
 
@@ -1630,11 +1631,18 @@ def test_the_effect_the_panel_already_shows_still_goes_to_every_selected_area(ap
 # Playback -------------------------------------------------------------------
 
 def test_play_moves_the_playhead_in_real_time_until_a_pause_or_the_end(app):
+    def play(seconds):
+        # One event at a time: on a Mac, update() can last as long as the video
+        # plays, since each frame brings the event of the next
+        end = time.time() + seconds
+        while time.time() < end:
+            app.root.tk.dooneevent(_tkinter.DONT_WAIT) or time.sleep(0.002)
+
     app.seek(0.5)
     wait_frame(app)
     app.toggle_play()
     assert app.playing
-    pump(app, 0.6)
+    play(0.6)
     assert 0.3 < app.pos.get() - 0.5 < 0.8  # about 0.6 s, a frame or two behind
     end = time.time() + 2
     while app.play_after is None and time.time() < end:  # pause between two frames
@@ -1650,7 +1658,7 @@ def test_play_moves_the_playhead_in_real_time_until_a_pause_or_the_end(app):
     app.seek(app.info.duration - 0.2)
     wait_frame(app)
     app.toggle_play()
-    pump(app, 0.8)
+    play(0.8)
     assert not app.playing and app.pos.get() > app.info.duration - 2 * TOL
     app.toggle_play()
     assert app.playing and app.pos.get() < 0.2

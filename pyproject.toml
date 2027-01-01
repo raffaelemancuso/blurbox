@@ -21,9 +21,11 @@ dependencies = [
 keywords = ["video", "ffmpeg", "blur", "pixelate", "redact", "anonymize", "gui", "ai", "privacy"]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Environment :: MacOS X",
     "Environment :: Win32 (MS Windows)",
     "Environment :: X11 Applications",
     "Intended Audience :: End Users/Desktop",
+    "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
