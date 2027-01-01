@@ -106,7 +106,7 @@ uv tool install --managed-python blurbox
 
 Then `blurbox` opens the window. If the Terminal does not find it, run
 `uv tool update-shell` and open a new Terminal. Keyboard shortcuts use Ctrl,
-not Cmd.
+not Cmd, and detection runs on the CPU, not on the graphics card.
 
 Every change is tested on a Mac automatically, but not by hand: please
 [report](https://github.com/raffaelemancuso/blurbox/issues) what does not work.
@@ -333,7 +333,7 @@ their SHA-256.
   NVIDIA card); from source, the shortcut made with `-Gpu`. Without it the
   switch is greyed out.
 - **Where the models are kept**: `%APPDATA%\blurbox\models` on Windows,
-  `~/.config/blurbox/models` on Linux.
+  `~/.config/blurbox/models` on Linux and on a Mac.
 
 </details>
 

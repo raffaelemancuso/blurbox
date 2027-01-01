@@ -1165,7 +1165,7 @@ def test_face_detection_goes_on_on_the_cpu_without_a_graphics_card(face_models, 
     notes = []
     monkeypatch.setattr(bb, "gpu_runtime", lambda: None)  # blurbox[gpu] not installed
     assert len(bb.face_finder("YuNet", gpu=True, say=notes.append)(tos_frame())) == 2
-    assert "blurbox[gpu]" in notes[0]
+    assert ("Mac" if sys.platform == "darwin" else "blurbox[gpu]") in notes[0]
     ort = pytest.importorskip("onnxruntime")
     monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
 

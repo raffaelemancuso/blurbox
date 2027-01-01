@@ -1836,7 +1836,9 @@ def _gpu_run(path: str, say):
     """A function running the model at `path` on the graphics card: input
     array -> outputs by name. None if it cannot, after telling `say` why."""
     if (provider := gpu_runtime()) is None:
-        say("On the CPU: blurbox[gpu], which runs face, text and object detection on the "
+        say("On the CPU: blurbox does not use the graphics card of a Mac."
+            if sys.platform == "darwin" else
+            "On the CPU: blurbox[gpu], which runs face, text and object detection on the "
             "graphics card, is not installed.")
         return None
     import onnxruntime as ort
@@ -3256,7 +3258,9 @@ class FaceWindow(Dialog):
                 text=(f"On the graphics card ({GPU_NAMES.get(runtime, runtime)}): "
                       + {"faces": "YOLO about 3 times as fast", "text": "about 1.5 times as fast",
                          "objects": "about 2 to 4 times as fast"}[what])
-                if runtime else "On the graphics card: install blurbox[gpu] to use it",
+                if runtime else "On the graphics card: not on a Mac"
+                if sys.platform == "darwin" else
+                "On the graphics card: install blurbox[gpu] to use it",
                 state="normal" if runtime else "disabled")
             row("Graphics card", self.gpu_box, sticky="w")
         if what == "faces":
