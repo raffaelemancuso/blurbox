@@ -6,7 +6,7 @@
 # ///
 """Cover fixed areas of a video with a black box, a blur or pixelation, each
 all the time or only during chosen time ranges. GUI wrapper around
-ffmpeg; works on Windows and Linux (needs ffmpeg and ffprobe on PATH, and
+ffmpeg; works on Windows, Linux and Macs (needs ffmpeg and ffprobe on PATH, and
 Tk: on Arch `pacman -S tk`, on Debian/Ubuntu `apt install python3-tk`).
 
 Usage:

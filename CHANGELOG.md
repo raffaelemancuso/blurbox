@@ -7,6 +7,9 @@ What changed in each version. On a release, the version's section becomes the no
 **New**
 - Instructions to install blurbox on a Mac with an Apple chip, where its tests now run too
 
+**Fixed**
+- The commands for detection on the graphics card, `uv tool install -p 3.14 "blurbox[gpu]"` and the shortcut made with `-Gpu`, ask for Python 3.14: the libraries they need do not support 3.15 yet, and uv chose the old blurbox 0.5.0 instead
+
 ## 0.7.1 (2027-01-01)
 
 `uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.

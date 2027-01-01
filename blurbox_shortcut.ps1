@@ -21,8 +21,9 @@ if (-not $uvw) { throw "uvw.exe not found on PATH: install uv first (https://doc
 $script = Join-Path $PSScriptRoot "blurbox.py"
 if (-not (Test-Path $script)) { throw "Not found: $script" }
 $icon = Join-Path $PSScriptRoot "docs\logo.ico"
-# The script's own environment lacks blurbox[gpu]'s onnxruntime: -Gpu adds it
-$with = if ($Gpu) { "--with onnxruntime-directml " } else { "" }
+# The script's own environment lacks blurbox[gpu]'s onnxruntime: -Gpu adds it,
+# with Python 3.14, since onnxruntime-directml does not support 3.15 yet
+$with = if ($Gpu) { "--python 3.14 --with onnxruntime-directml " } else { "" }
 
 $targets = @(Join-Path $PSScriptRoot "blurbox.lnk")
 if ($Desktop) {

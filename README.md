@@ -85,10 +85,13 @@ is at [ffmpeg.org](https://ffmpeg.org/download.html)).
 ### With Python
 
 ```sh
-uv tool install blurbox          # or: pipx install blurbox
-uv tool install "blurbox[gpu]"   # the same, with detection on the graphics card
+uv tool install blurbox                  # or: pipx install blurbox
+uv tool install -p 3.14 "blurbox[gpu]"   # the same, with detection on the graphics card
 blurbox [video | project.blurbox]
 ```
+
+For the graphics card, `-p 3.14` asks for Python 3.14: the libraries it needs do
+not support 3.15 yet, and with Python 3.15 you would get the old blurbox 0.5.0.
 
 See the [requirements](#requirements) first. On Windows the `blurbox` command
 starts without a console window.
