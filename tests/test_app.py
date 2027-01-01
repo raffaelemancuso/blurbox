@@ -893,7 +893,7 @@ def test_face_detection_finds_faces_with_the_detector_chosen(app, dialogs, monke
     monkeypatch.setattr(bb, "gpu_runtime", lambda: None)  # blurbox[gpu] not installed
     w = window()
     assert not w.gpu.get() and str(w.gpu_box["state"]) == "disabled"
-    assert "blurbox[gpu]" in w.gpu_box["text"]
+    assert ("Mac" if sys.platform == "darwin" else "blurbox[gpu]") in w.gpu_box["text"]
     w.destroy()
     monkeypatch.setattr(bb, "gpu_runtime", lambda: "DmlExecutionProvider")
     w = window()
