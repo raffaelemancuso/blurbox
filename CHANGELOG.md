@@ -2,6 +2,18 @@
 
 What changed in each version. On a release, the version's section becomes the notes of its GitHub release (`.github/workflows/publish.yml`): add the changes under "Unreleased" as they are made, and rename that heading to `## X.Y.Z (YYYY-MM-DD)` before tagging. One line per paragraph or bullet, since GitHub shows every line break of a release's notes. Versions before 0.4.0 are described in their [GitHub releases](https://github.com/raffaelemancuso/blurbox/releases).
 
+## 0.7.1 (2027-01-01)
+
+`uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.
+
+Packages for Linux, which put blurbox in the applications menu, and a sidebar that is no longer cut off there.
+
+**New**
+- A `.deb` for Ubuntu (22.04 or later) and Debian (12 or later) and a `.rpm` for Fedora: they put blurbox in the applications menu and the `blurbox` command on `PATH`, open `.blurbox` projects with it, and include ffmpeg, as the zip does
+
+**Fixed**
+- On Linux, the sidebar opens wide enough for its buttons: the effects Blur and Pixelate, Delete all and part of the position were cut off until you dragged its edge
+
 ## 0.7.0 (2027-01-01)
 
 `uv tool install --upgrade blurbox` or `pipx upgrade blurbox`, or download a ready-made program below.
