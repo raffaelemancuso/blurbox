@@ -718,8 +718,10 @@ def test_zoom_around_the_pointer(app):
     fit = app.scale
     assert app.zoom is None and app.zoom_text.get() == f"{fit * 100:.0f}%"
     x, y = to_canvas(app, 80, 60)
-    wheel(app, x, y, 2)
-    assert app.scale == pytest.approx(fit * bb.ZOOM_STEP ** 2)
+    # Far enough that the frame overflows a window of any shape: one narrowed by a
+    # small screen has bands above and below, and nearer the frame sticks to its edge
+    wheel(app, x, y, 6)
+    assert app.scale == pytest.approx(fit * bb.ZOOM_STEP ** 6)
     assert under(app, x, y) == pytest.approx((80, 60), abs=0.5)  # stayed under the pointer
     assert "right or middle button" in app.status.get()
     # Only the part in view is scaled, not the whole enlarged frame
