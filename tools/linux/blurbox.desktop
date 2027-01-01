@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=blurbox
+GenericName=Video redaction
+Comment=Cover areas of a video with a black box, blur or pixelation
+Exec=blurbox %f
+Icon=blurbox
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=blur;pixelate;censor;redact;anonymize;faces;plates;
+MimeType=application/x-blurbox;
+StartupWMClass=Blurbox

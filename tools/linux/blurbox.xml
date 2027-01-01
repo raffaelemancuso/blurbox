@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-blurbox">
+    <comment>blurbox project</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="blurbox"/>
+    <glob pattern="*.blurbox"/>
+  </mime-type>
+</mime-info>

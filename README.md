@@ -46,19 +46,38 @@ Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 ### Download
 
 The simplest way: a ready-made program for 64-bit Windows or Linux, which
-needs neither Python nor ffmpeg.
+needs neither Python nor ffmpeg. Take the file for your system from the
+[latest release](https://github.com/raffaelemancuso/blurbox/releases/latest):
 
-1. Download `blurbox-<version>-windows-x64.zip` or
-   `blurbox-<version>-linux-x64.zip` from the
-   [latest release](https://github.com/raffaelemancuso/blurbox/releases/latest).
-2. Unzip it anywhere, and keep the folder whole.
-3. Start `blurbox.exe` (on Linux, `blurbox`).
+| System | File |
+|:---|:---|
+| Windows | `blurbox-<version>-windows-x64.zip` |
+| Ubuntu 22.04 or later, Debian 12 or later | `blurbox-<version>-linux-x64.deb` |
+| Fedora | `blurbox-<version>-linux-x64.rpm` |
+| Other Linux distributions | `blurbox-<version>-linux-x64.zip` |
 
-Windows may warn that the program comes from an unknown publisher, since it
-is not signed: choose "More info", then "Run anyway".
+**On Windows**, unzip it anywhere, keep the folder whole, and start
+`blurbox.exe`. Windows may warn that the program comes from an unknown
+publisher, since it is not signed: choose "More info", then "Run anyway". For
+the [command line](#command-line), the folder also holds `blurbox-cli.exe`.
 
-The folder also holds `blurbox-cli.exe`, the
-[command line](#command-line) on Windows, and the latest ffmpeg release, from
+**On Ubuntu, Debian and Fedora**, open the package with the software manager,
+or install it from a terminal in the folder of the download:
+
+```sh
+sudo apt install ./blurbox-<version>-linux-x64.deb   # Ubuntu, Debian
+sudo dnf install ./blurbox-<version>-linux-x64.rpm   # Fedora
+```
+
+blurbox is then in the applications menu, `.blurbox` projects open with it,
+and the `blurbox` command is on `PATH`. To update it, install the package of
+the new version in the same way; to remove it, `sudo apt remove blurbox` or
+`sudo dnf remove blurbox`.
+
+**On other distributions**, unzip it anywhere, keep the folder whole, and
+start `blurbox`.
+
+Every file includes the latest ffmpeg release, from
 [BtbN's builds](https://github.com/BtbN/FFmpeg-Builds) (GPL 3.0; its source
 is at [ffmpeg.org](https://ffmpeg.org/download.html)).
 
@@ -461,6 +480,9 @@ The tools are in `tools/`:
   as a zip in `dist/`
   (`uv run --with pyinstaller python tools/build_binary.py`). The publish
   workflow runs it for every release.
+- `build_packages.py` then packs the Linux program as a `.deb` and a `.rpm`,
+  and `check_package.sh` installs and tries each of them on a clean system,
+  in a container (its first lines say how). The publish workflow runs both.
 - `face_stats.py` measures the areas of a project, and compares two projects
   of the same video, e.g. before and after a change to Face detection.
 - `bench_detection.py` times Face, Text, Object and Plate detection on the

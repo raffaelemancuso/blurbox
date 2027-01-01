@@ -3758,8 +3758,7 @@ class App:
 
         # Right: the areas and the selected one's settings, scrolling when the
         # window is too short for them (sized to them at the end of _build)
-        side = tb.ScrolledFrame(body, padding=(14, 10, 14, 10), auto_hide=True)
-        body.add(side.container, weight=0)
+        side = self.side = tb.ScrolledFrame(body, padding=(14, 10, 14, 10), auto_hide=True)
 
         sec = self._section(side, "Areas")
         lf = tb.Frame(sec)
@@ -3856,6 +3855,9 @@ class App:
         self.strength_box.grid(row=3, column=1, sticky="w", **pad)
         side.update_idletasks()
         side.container.config(width=side.winfo_reqwidth() + side._vbar.winfo_reqwidth())
+        # Only now: on Linux the window is already on screen, and a pane keeps
+        # the width it is added with
+        body.add(side.container, weight=0)
 
         r.bind("<Control-s>", lambda e: self.save_project())
         r.bind("<Control-S>", lambda e: self.save_project(ask=True))
@@ -5589,7 +5591,8 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-    root = tk.Tk()
+    # The class Linux desktops match to the menu entry (tools/linux/blurbox.desktop)
+    root = tk.Tk(className="blurbox")
     if not FFMPEG or not FFPROBE:
         root.withdraw()
         messagebox.showerror("ffmpeg not found", "ffmpeg and ffprobe must be on PATH.")

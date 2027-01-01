@@ -89,6 +89,18 @@ def app(media, dialogs, tk_root):
     a.close()
 
 
+def test_the_sidebar_shows_its_whole_width(tk_root):
+    window = tk.Toplevel(tk_root)
+    window.geometry("1280x860+-20000+-20000")
+    window.update()  # on screen before blurbox fills it, as on Linux
+    a = bb.App(window)
+    pump(a, 0.3)
+    try:
+        assert a.side.container.winfo_width() >= a.side.winfo_reqwidth()
+    finally:
+        a.close()
+
+
 def pump(app, seconds=0.05):
     end = time.time() + seconds
     while time.time() < end:
