@@ -115,7 +115,7 @@ def key(app, keysym):
 # Frame canvas helpers (points in video pixels)
 
 def to_canvas(app, x, y):
-    return int(app.offx + x * app.scale), int(app.offy + y * app.scale)
+    return round(app.offx + x * app.scale), round(app.offy + y * app.scale)
 
 
 def drag(app, start, end):
@@ -974,6 +974,53 @@ def test_find_in_this_frame_shows_the_boxes_to_try_the_settings_without_adding_a
     w.destroy()  # the boxes tried go with the window
     pump(app)
     assert app.scan_boxes == [] and not app.canvas.find_withtag("scanbox") and app.areas == []
+
+
+def test_the_window_leaves_out_areas_and_people_in_this_frame_and_in_the_video(
+        app, dialogs, monkeypatch, tmp_path):
+    import numpy as np
+    from PIL import Image
+    monkeypatch.setattr(bb, "face_finder", lambda *a, **k: lambda bgr: [(10, 20, 40, 40)])
+    monkeypatch.setattr(bb, "gpu_runtime", lambda: None)
+    (tmp_path / "them").mkdir()
+    Image.new("RGB", (200, 200), "white").save(tmp_path / "them" / "a.png")
+    app.areas.append(bb.Area(0, 10, 60, 60, "none"))
+    app._refresh_areas()
+
+    def tried(numbers, folder):
+        w.exclude_ids.set(numbers)
+        w.ref_dir.set(folder)
+        w.try_btn.invoke()
+        end = time.time() + 10
+        while "Looking" in w.tried.cget("text") and time.time() < end:
+            pump(app)
+        pump(app)
+        return len(app.scan_boxes), w.tried.cget("text")
+    w = bb.FaceWindow(app)
+    assert tried("", "")[0] == 1
+    assert tried("1", "")[0] == 0
+    assert tried("2", "")[0] == 1  # no such area
+    # Every face is the same to this embedding: the one in the photo
+    monkeypatch.setattr(bb, "face_embedder", lambda: lambda bgr, b: np.array([1.0, 0.0]))
+    k, said = tried("", str(tmp_path / "them"))
+    assert k == 0 and "1 reference photo used" in said
+
+    def found():
+        before = len(app.areas)
+        w._find()
+        end = time.time() + 20
+        while app.scan_cancel is not None and time.time() < end:
+            pump(app)
+        return len(app.areas) - before
+    assert found() == 0 and "1 reference photo used" in app.status.get()
+    w = bb.FaceWindow(app)  # the folder is remembered, the numbers are not
+    assert w.ref_dir.get() == str(tmp_path / "them") and w.exclude_ids.get() == ""
+    w.ref_dir.set("")
+    w.exclude_ids.set("1")
+    assert found() == 0
+    w = bb.FaceWindow(app)
+    assert w.ref_dir.get() == ""
+    assert found() == 1
 
 
 def test_text_detection_covers_the_writing_with_its_own_choices(app, dialogs, monkeypatch):

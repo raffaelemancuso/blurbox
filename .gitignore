@@ -4,6 +4,9 @@ __pycache__/
 .venv/
 .pytest_cache/
 
+# Models: blurbox downloads them into its settings folder
+*.onnx
+
 # Big Buck Bunny clip for tools/make_screenshot.py; made as its docstring says
 docs/bbb_clip.mp4
 

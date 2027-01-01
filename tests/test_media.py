@@ -9,8 +9,9 @@ import time
 from pathlib import Path
 
 import av
+import numpy as np
 import pytest
-from PIL import ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageStat
 
 import blurbox as bb
 from conftest import FPS, ffprobe_json, render, sequential_frames
@@ -344,3 +345,19 @@ def test_an_encoder_works_only_if_it_keeps_the_bit_depth():
     assert not bb.encoder_works("mjpeg", "yuv420p10le")  # 8-bit only
     assert bb.encoder_works("libx264", "")  # format unknown: 8-bit 4:2:0
     assert not bb.encoder_works("no_such_encoder", "yuv420p")
+
+
+def test_an_area_with_no_effect_changes_nothing_in_the_render(media, tmp_path):
+    areas = [bb.Area(10, 10, 60, 60, "none"), bb.Area(200, 100, 60, 60, "black")]
+    out = tmp_path / "out.mp4"
+    render(media["mp4"], out, areas)
+    info = bb.probe(out)
+    reader = bb.FrameReader(out, info)
+    img = np.asarray(reader.get(1.0)[0].convert("RGB"))
+    reader.close()
+    assert img[110:150, 210:250].max() < 20 and img[15:65, 15:65].max() > 100
+    frame = Image.fromarray(np.full((240, 320, 3), 200, np.uint8))
+    shown = np.asarray(bb.apply_effects(frame, [(a, (a.x, a.y, a.w, a.h)) for a in areas]))
+    assert (shown[10:70, 10:70] == 200).all() and (shown[100:160, 200:260] == 0).all()
+    with pytest.raises(ValueError, match="effect None"):
+        bb.check_areas(areas[:1], info)
